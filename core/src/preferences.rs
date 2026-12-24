@@ -1,0 +1,263 @@
+use crate::{Color, Failure, Mode, Settings, config_dir};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preferences {
+    pub language: String,
+    pub animations: bool,
+    pub keyboard: bool,
+    pub remember: bool,
+    pub restore: bool,
+    pub width: u16,
+    pub height: u16,
+    pub favorites: Vec<Color>,
+    pub recent: Vec<Color>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            language: "system".into(),
+            animations: true,
+            keyboard: true,
+            remember: true,
+            restore: true,
+            width: 852,
+            height: 688,
+            favorites: vec![],
+            recent: vec![],
+        }
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, Failure> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| Failure::IoError)?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(Failure::IoError);
+    }
+    let mut bytes = vec![];
+    let limit = if path.file_name().is_some_and(|s| s == "interface.json") {
+        65536
+    } else {
+        1_048_576
+    };
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::IoError)?;
+    if bytes.len() as u64 > limit {
+        return Err(Failure::InvalidProfile);
+    }
+    Ok(bytes)
+}
+
+fn write(path: &Path, data: &impl Serialize) -> Result<(), Failure> {
+    let save = || -> std::io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        let mut bytes = serde_json::to_vec_pretty(data)?;
+        bytes.push(b'\n');
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    };
+    save().map_err(|_| Failure::IoError)
+}
+
+impl Preferences {
+    fn path() -> Result<PathBuf, Failure> {
+        Ok(config_dir()
+            .ok_or(Failure::IoError)?
+            .join("acer-kbd/interface.json"))
+    }
+
+    fn valid(&self) -> bool {
+        matches!(self.language.as_str(), "system" | "en" | "ru")
+            && (380..=16384).contains(&self.width)
+            && (390..=16384).contains(&self.height)
+            && [&self.favorites, &self.recent].iter().all(|list| {
+                list.len() <= 10 && list.iter().enumerate().all(|(i, c)| !list[..i].contains(c))
+            })
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self, Failure> {
+        serde_json::from_slice(bytes)
+            .ok()
+            .filter(Self::valid)
+            .ok_or(Failure::InvalidProfile)
+    }
+
+    pub fn load() -> Result<Self, Failure> {
+        let path = Self::path()?;
+        if !path.try_exists().map_err(|_| Failure::IoError)? {
+            return Ok(Self::default());
+        }
+        Self::parse(&read(&path)?)
+    }
+
+    pub fn save(&self) -> Result<(), Failure> {
+        let path = Self::path()?;
+        fs::create_dir_all(path.parent().unwrap()).map_err(|_| Failure::IoError)?;
+        write(&path, self)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backup {
+    format: String,
+    pub lighting: Settings,
+    #[serde(default)]
+    pub library: crate::policy::Library,
+    pub interface: Preferences,
+}
+
+impl Backup {
+    const FORMAT: &'static str = "acer-kbd/2";
+
+    fn destination(path: &Path) -> Result<(), Failure> {
+        if !path.is_absolute() || path.extension().is_none_or(|s| s != "json") {
+            return Err(Failure::InvalidInput);
+        }
+        let parent = path
+            .parent()
+            .ok_or(Failure::IoError)?
+            .canonicalize()
+            .map_err(|_| Failure::IoError)?;
+        let live = Preferences::path()?;
+        if live.parent().and_then(|d| d.canonicalize().ok()).as_ref() == Some(&parent)
+            && matches!(
+                path.file_name().and_then(|s| s.to_str()),
+                Some("interface.json" | "profile.json" | "profile.lock")
+            )
+        {
+            return Err(Failure::InvalidInput);
+        }
+        Ok(())
+    }
+
+    pub fn export(path: &Path, interface: Preferences) -> Result<(), Failure> {
+        Self::destination(path)?;
+        let mut document = crate::policy::Document::read()?;
+        document.lighting.state = Default::default();
+        document.lighting.interrupted_rgb = None;
+        write(
+            path,
+            &Self {
+                format: Self::FORMAT.into(),
+                lighting: document.lighting,
+                library: document.library,
+                interface,
+            },
+        )
+    }
+
+    pub fn import(path: &Path) -> Result<Self, Failure> {
+        let mut data: Self =
+            serde_json::from_slice(&read(path)?).map_err(|_| Failure::InvalidProfile)?;
+        if !matches!(data.format.as_str(), Self::FORMAT | "acer-kbd/1")
+            || !data.lighting.valid()
+            || !data.interface.valid()
+            || !data.library.valid()
+        {
+            return Err(Failure::InvalidProfile);
+        }
+        // Never replay another machine's power tier or unfinished transition.
+        data.lighting.active_power = Default::default();
+        data.lighting.state = Default::default();
+        data.lighting.interrupted_rgb = None;
+        if data.lighting.mode == Mode::Manual {
+            data.lighting.manual_color = None;
+        }
+        Ok(data)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileFile {
+    format: String,
+    name: String,
+    preset: crate::policy::Preset,
+}
+
+impl ProfileFile {
+    const FORMAT: &'static str = "acer-kbd/profile/1";
+    pub fn export(path: &Path, name: String) -> Result<(), Failure> {
+        Backup::destination(path)?;
+        let doc = crate::policy::Document::read()?;
+        let preset = *doc
+            .library
+            .profiles
+            .get(&name)
+            .ok_or(Failure::InvalidProfile)?;
+        write(
+            path,
+            &Self {
+                format: Self::FORMAT.into(),
+                name,
+                preset,
+            },
+        )
+    }
+    pub fn import(path: &Path) -> Result<crate::policy::Edit, Failure> {
+        let data: Self =
+            serde_json::from_slice(&read(path)?).map_err(|_| Failure::InvalidProfile)?;
+        if data.format != Self::FORMAT {
+            return Err(Failure::InvalidProfile);
+        }
+        Ok(crate::policy::Edit::Import {
+            name: data.name,
+            preset: data.preset,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_validates_both_sections_before_applying_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.json");
+        let mut data = Backup {
+            library: Default::default(),
+            format: Backup::FORMAT.into(),
+            interface: Preferences {
+                language: "ru".into(),
+                favorites: vec![Color::DEFAULT],
+                ..Default::default()
+            },
+            lighting: Settings {
+                interrupted_rgb: Some(Color::DEFAULT),
+                enabled: false,
+                ..Default::default()
+            },
+        };
+        write(&path, &data).unwrap();
+        let restored = Backup::import(&path).unwrap();
+        assert_eq!(restored.interface, data.interface);
+        assert!(!restored.lighting.enabled);
+        assert_eq!(restored.lighting.interrupted_rgb, None);
+        data.lighting.power.low.threshold = 5;
+        write(&path, &data).unwrap();
+        assert!(Backup::import(&path).is_err());
+        data.lighting = Settings::default();
+        data.interface.favorites.push(Color::DEFAULT);
+        write(&path, &data).unwrap();
+        assert!(Backup::import(&path).is_err());
+        fs::write(&path, vec![b' '; 65537]).unwrap();
+        assert!(Backup::import(&path).is_err());
+    }
+}

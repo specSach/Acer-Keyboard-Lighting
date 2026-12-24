@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname -- "$0")/.."
+export QMAKE="${QMAKE:-/usr/bin/qmake6}"
+exec cargo build --release --locked --workspace --bins "$@"

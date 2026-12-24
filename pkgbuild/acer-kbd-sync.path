@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Omarchy theme and wallpaper changes for Acer keyboard lighting
+PartOf=graphical-session.target
+
+[Path]
+# Omarchy atomically replaces both the theme directory and the background link.
+PathChanged=%h/.local/state/omarchy/current
+
+[Install]
+WantedBy=graphical-session.target

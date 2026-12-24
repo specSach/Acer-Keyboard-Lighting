@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+cd "$(dirname -- "$0")/.."
+export QMAKE="${QMAKE:-/usr/bin/qmake6}"
+cargo test --release --locked --workspace --features ui-tests "$@"
+python3 tests/catalogs.py
+desktop-file-validate pkgbuild/acer-kbd.desktop
+desktop-file-validate pkgbuild/acer-kbd-restore.desktop
+target="${CARGO_TARGET_DIR:-target}/release"
+"$target/acer-kbd" --help
+dbus-run-session -- python3 tests/session.py "$target/acer-kbd"
+if "$target/acer-kbd" set '#invalid' 30%; then
+    echo "Invalid input was accepted" >&2
+    exit 1
+fi
+if "$target/acer-kbd-hw" set '#ff0000' 101; then
+    echo "The hardware helper accepted an out-of-range brightness" >&2
+    exit 1
+fi

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard Lighting
+Name[ru]=Подсветка клавиатуры
+Comment=Set the Acer keyboard backlight color and brightness
+Comment[ru]=Настройка цвета и яркости подсветки клавиатуры Acer
+Exec=acer-kbd open
+Icon=acer-kbd
+Categories=Settings;
+Keywords=Acer;keyboard;light;RGB;
+Keywords[ru]=Acer;клавиатура;подсветка;RGB;
+Terminal=false

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname -- "$0")/../pkgbuild"
+makepkg -fsi "$@"
+systemctl --user daemon-reload
+systemctl --user enable --now acer-kbd-sync.path
+systemctl --user try-restart acer-kbd-power.service

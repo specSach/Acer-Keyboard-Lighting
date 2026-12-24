@@ -1,0 +1,10 @@
+[Unit]
+Description=Update Acer keyboard lighting from Omarchy
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+Nice=8
+ExecStart=/usr/lib/acer-kbd/acer-kbd-sync
+TimeoutStartSec=25

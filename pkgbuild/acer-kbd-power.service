@@ -1,0 +1,11 @@
+[Unit]
+Description=Follow power, idle, lock, sleep and schedule events for Acer lighting
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+ExecStart=/usr/bin/acer-kbd power watch
+Environment=ACER_KBD_QUIET=1
+StandardOutput=null
+Restart=on-failure
+RestartSec=5

@@ -1,0 +1,46 @@
+pkgname=acer-kbd
+pkgver=0.8.2
+pkgrel=1
+pkgdesc='Keyboard backlight controls for the Acer Aspire A715-59G'
+url='https://github.com/specSach/Acer-Keyboard-Lighting'
+arch=(x86_64)
+license=(MIT)
+depends=(qt6-base qt6-declarative qt6-wayland polkit acpi_call-dkms ffmpeg systemd upower xdg-desktop-portal wayland libwebp libjpeg-turbo hyprpicker)
+makedepends=(rust wayland-protocols)
+checkdepends=(desktop-file-utils python-dbus dbus)
+# The Qt bridge uses GCC C++ objects; do not feed GCC LTO objects to Rust's lld.
+options=(!debug !lto)
+
+# Rust panic locations can otherwise embed the builder's home directory.
+_cargo_env() {
+    export CARGO_TARGET_DIR="$startdir/../target"
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/build/user --remap-path-prefix=$(realpath "$startdir/..")=/build/acer-kbd"
+}
+
+prepare() {
+    cargo fetch --locked --manifest-path "$startdir/../Cargo.toml"
+}
+
+build() {
+    _cargo_env
+    "$startdir/../bin/build" --offline
+}
+
+check() {
+    _cargo_env
+    "$startdir/../bin/test" --offline
+}
+
+package() {
+    install -Dm755 "$startdir/../target/release/acer-kbd" "$pkgdir/usr/bin/acer-kbd"
+    install -Dm755 "$startdir/../target/release/acer-kbd-sync" "$pkgdir/usr/lib/acer-kbd/acer-kbd-sync"
+    install -Dm755 "$startdir/../target/release/acer-kbd-hw" "$pkgdir/usr/lib/acer-kbd/acer-kbd-hw"
+    install -Dm644 "$startdir/org.omarchy.acer-kbd.policy" \
+        "$pkgdir/usr/share/polkit-1/actions/org.omarchy.acer-kbd.policy"
+    install -Dm644 "$startdir/acer-kbd.desktop" "$pkgdir/usr/share/applications/acer-kbd.desktop"
+    install -Dm644 "$startdir/acer-kbd-restore.desktop" "$pkgdir/etc/xdg/autostart/acer-kbd-restore.desktop"
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/user" "$startdir"/acer-kbd-sync.{path,service}
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/user" "$startdir/acer-kbd-power.service"
+    install -Dm644 "$startdir/acer-kbd.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/acer-kbd.svg"
+    install -Dm644 "$startdir/../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

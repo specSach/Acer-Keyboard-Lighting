@@ -1,0 +1,8 @@
+/build/
+/target/
+/pkgbuild/*.pkg.tar*
+/pkgbuild/src/
+/pkgbuild/pkg/
+__pycache__/
+/.qmlls.ini
+/.env

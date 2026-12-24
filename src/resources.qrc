@@ -1,0 +1,22 @@
+<RCC>
+    <qresource prefix="/">
+        <file>Main.qml</file>
+        <file>AppButton.qml</file>
+        <file>Adjuster.qml</file>
+        <file>Glyph.qml</file>
+        <file>icons.js</file>
+        <file>KeyboardView.qml</file>
+        <file>ColorEditor.qml</file>
+        <file>Swatches.qml</file>
+        <file>LightingPage.qml</file>
+        <file>SettingsPage.qml</file>
+        <file>WallpaperPage.qml</file>
+        <file>TransitionsPage.qml</file>
+        <file>PowerPage.qml</file>
+        <file>ProfilesPage.qml</file>
+        <file>AutomationPage.qml</file>
+        <file>SettingSwitch.qml</file>
+        <file>i18n/ru.json</file>
+        <file>i18n/en.json</file>
+    </qresource>
+</RCC>

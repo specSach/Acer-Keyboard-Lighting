@@ -1,0 +1,17 @@
+[package]
+name = "acer-kbd-core"
+version = "0.8.2"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+
+[build-dependencies]
+cc = "1"

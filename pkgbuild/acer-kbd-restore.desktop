@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Restore Acer Keyboard Lighting
+Name[ru]=Восстановление подсветки клавиатуры Acer
+Exec=/usr/bin/acer-kbd login
+TryExec=/usr/bin/acer-kbd
+NoDisplay=true
+Terminal=false
