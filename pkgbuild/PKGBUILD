@@ -1,5 +1,5 @@
 pkgname=acer-kbd
-pkgver=1.0.0rc1
+pkgver=1.0.0
 pkgrel=1
 pkgdesc='Keyboard backlight controls for the Acer Aspire A715-59G'
 url='https://github.com/specSach/Acer-Keyboard-Lighting'
@@ -32,7 +32,9 @@ check() {
 }
 
 package() {
-    install -Dm755 "$startdir/../target/release/acer-kbd" "$pkgdir/usr/bin/acer-kbd"
+  install -Dm755 "$startdir/../target/release/acer-kbd" "$pkgdir/usr/bin/acer-kbd"
+  install -Dm755 "$startdir/../target/release/acer-kbd-gui" "$pkgdir/usr/lib/acer-kbd/acer-kbd-gui"
+  install -Dm755 "$startdir/../target/release/acer-kbd-watch" "$pkgdir/usr/lib/acer-kbd/acer-kbd-watch"
     install -Dm755 "$startdir/../target/release/acer-kbd-sync" "$pkgdir/usr/lib/acer-kbd/acer-kbd-sync"
     install -Dm755 "$startdir/../target/release/acer-kbd-hw" "$pkgdir/usr/lib/acer-kbd/acer-kbd-hw"
     install -Dm644 "$startdir/org.omarchy.acer-kbd.policy" \

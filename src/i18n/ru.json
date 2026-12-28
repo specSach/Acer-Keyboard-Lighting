@@ -93,6 +93,8 @@
     "Edit color": "Изменить цвет",
     "Editing theme: %1": "Настройки темы: %1",
     "Effect paused by lighting, idle or power settings.": "Эффект приостановлен по настройкам подсветки, бездействия или питания.",
+    "Effect stopped unexpectedly. Check diagnostics and press Apply to retry.": "Эффект неожиданно остановился. Проверьте диагностику и нажмите «Применить», чтобы повторить запуск.",
+    "Stopped": "Остановлен",
     "Effects": "Эффекты",
     "Effects pause on idle, display off, sleep and critical battery. The active brightness limit always wins.": "Эффекты приостанавливаются при бездействии, выключении экрана, сне и критическом заряде. Ограничения яркости сохраняются.",
     "Enter coordinates in tenths of a degree. Computed locally. Manual hours apply during polar day and night.": "Введите координаты в десятых долях градуса. Расчёт выполняется на устройстве. В полярный день и ночь используется указанное ниже время.",

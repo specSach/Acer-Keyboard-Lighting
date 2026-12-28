@@ -453,6 +453,9 @@ static MEMORY: Mutex<Cache> = Mutex::new(Cache {
     revision: None,
 });
 static THUMB: Mutex<Option<(ImageKey, Vec<u8>)>> = Mutex::new(None);
+// Single flight for concurrent requests for the same wallpaper, including
+// the GUI-only thumbnail. Hot hits never queue behind an unrelated decode.
+static DECODING: [Mutex<()>; 16] = [const { Mutex::new(()) }; 16];
 
 fn cache_dir() -> Option<PathBuf> {
     if cfg!(test) || std::env::var_os("OMARCHY_LOOK_SCREENSHOT").is_some() {
@@ -468,11 +471,12 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 pub fn clear() -> bool {
+    let session = session_cache();
     let mut memory = MEMORY.lock().unwrap();
     memory.entries.clear();
     memory.revision = None;
     *THUMB.lock().unwrap() = None;
-    let Some(_guard) = session_cache() else {
+    let Some(_guard) = session else {
         return false;
     };
     cache_dir().is_some_and(|d| match fs::remove_file(d.join("palettes-v2.json")) {
@@ -541,7 +545,8 @@ fn session_cache() -> Option<fs::File> {
 pub fn analysis(path: &Path, force: bool, preview: bool) -> Option<(Analysis, Vec<u8>)> {
     HIT.set(false);
     let key = image_key(path)?;
-    let mut memory = MEMORY.lock().ok()?;
+    let _flight = DECODING[(key.1 as usize) % DECODING.len()].lock().ok()?;
+    let memory = MEMORY.lock().ok()?;
     if !force && let Some((_, result, _)) = memory.entries.iter().find(|(k, ..)| *k == key) {
         if !preview {
             HIT.set(true);
@@ -554,7 +559,9 @@ pub fn analysis(path: &Path, force: bool, preview: bool) -> Option<(Analysis, Ve
             return Some((*result, thumb.clone()));
         }
     }
+    drop(memory);
     let session = session_cache();
+    let mut memory = MEMORY.lock().ok()?;
     if session.is_some() {
         let revision = cache_dir().and_then(|d| image_key(&d.join("palettes-v2.json")));
         if revision.is_none() || revision != memory.revision {
@@ -567,11 +574,13 @@ pub fn analysis(path: &Path, force: bool, preview: bool) -> Option<(Analysis, Ve
         .iter()
         .find(|(k, ..)| *k == key && !force)
         .map(|(_, v, _)| *v);
+    drop(memory);
     let digest = if direct.is_none() && session.is_some() {
         fingerprint(path, key)
     } else {
         None
     };
+    let mut memory = MEMORY.lock().ok()?;
     let cached = direct.or_else(|| {
         if force {
             return None;
@@ -608,7 +617,11 @@ pub fn analysis(path: &Path, force: bool, preview: bool) -> Option<(Analysis, Ve
         *THUMB.lock().ok()? = Some((key, thumb.clone()));
         return Some((result, thumb));
     }
+    // Keep the cross-process lease so the desktop oneshot can reuse this
+    // result, but don't block a cached lookup during the external decoder.
+    drop(memory);
     let (result, thumbnail) = decode(path, preview, None)?;
+    let mut memory = MEMORY.lock().ok()?;
     if image_key(path) != Some(key) {
         return None;
     }

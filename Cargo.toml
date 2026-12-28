@@ -1,13 +1,20 @@
 [package]
 name = "acer-kbd"
-version = "1.0.0-rc.1"
+version.workspace = true
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-default-run = "acer-kbd"
+
+[[bin]]
+name = "acer-kbd-gui"
+path = "src/main.rs"
+
+[workspace.package]
+version = "1.0.0"
 
 [workspace]
-members = ["core"]
+members = ["core", "cli"]
+default-members = [".", "cli", "core"]
 resolver = "3"
 
 [features]
@@ -15,12 +22,11 @@ ui-tests = []
 
 [dependencies]
 acer-kbd-core = { path = "core" }
-base64 = "0.22"
+acer-kbd-cli = { path = "cli" }
 cxx = "1.0"
 cxx-qt = "0.10"
 cxx-qt-lib = "0.10"
 serde_json = "1"
 
 [build-dependencies]
-cc = "1"
 cxx-qt-build = "0.10"

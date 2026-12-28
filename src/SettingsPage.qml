@@ -64,25 +64,26 @@ ColumnLayout {
     RowLayout {
         AppButton {
             text: qsTr("Export")
+            enabled: !page.ui.backend.saving
             symbol: "download"
             onClicked: page.ui.chooseFile("export", qsTr("Export settings"))
         }
         AppButton {
             text: qsTr("Import")
             symbol: "upload"
-            enabled: page.ui.ready
+            enabled: page.ui.ready && !page.ui.backend.saving
             onClicked: page.ui.chooseFile("import", qsTr("Import settings"))
         }
     }
     AppButton {
         text: qsTr("Restore last backup")
-        enabled: page.ui.ready || page.ui.backend.statusCode === "invalid-profile"
+        enabled: !page.ui.backend.saving && (page.ui.ready || page.ui.backend.statusCode === "invalid-profile")
         onClicked: page.ui.ask(page.ui.backend.available ? "previous" : "recover")
     }
     AppButton {
         objectName: "resetAll"
         text: qsTr("Reset all settings")
-        enabled: page.ui.ready
+        enabled: page.ui.ready && !page.ui.backend.saving
         onClicked: page.ui.ask("reset")
     }
     RowLayout {

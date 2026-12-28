@@ -95,6 +95,14 @@ impl Document {
     }
     pub(crate) fn scheduled(&mut self) {
         let mut a = self.lighting.automation;
+        if !a.night && self.library.periods.is_empty() {
+            let state = &mut self.lighting.state;
+            state.panel = if a.panel { panel() } else { None };
+            state.night = false;
+            state.depth = 0;
+            state.scheduled = None;
+            return;
+        }
         let t = clock();
         let m = (t.tm_hour * 60 + t.tm_min) as u16;
         (a.start, a.end) = self.boundaries(&t);

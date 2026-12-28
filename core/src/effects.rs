@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 mod session;
 pub(crate) use session::handoff;
-pub use session::listen;
+pub use session::{failed, listen};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -305,14 +305,25 @@ impl Program {
         a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) >= threshold)
     }
 
-    pub fn cycle(&self) -> Vec<Color> {
+    pub fn frame_count(&self) -> usize {
         let fps = match self.rate {
             Rate::Eco => 2,
             Rate::Smooth => 20,
             Rate::Adaptive if self.seconds as usize >= 10 * self.colors.len() => 5,
             Rate::Adaptive => 10,
         };
-        let count = usize::from(self.seconds) * fps;
+        usize::from(self.seconds) * fps
+    }
+
+    pub fn cycle(&self) -> Vec<Color> {
+        (0..self.frame_count()).map(|i| self.frame(i)).collect()
+    }
+
+    // The GUI needs just the displayed sample. The hardware helper still
+    // builds its bounded cycle once, outside the real-time loop.
+    pub fn frame(&self, index: usize) -> Color {
+        let count = self.frame_count();
+        let i = index % count;
         let curve = if self.linear {
             Easing::Linear
         } else {
@@ -322,29 +333,25 @@ impl Program {
         let bounce = self.bounce && self.colors.len() > 1;
         let segments = self.colors.len() - usize::from(bounce);
         let total: usize = weights[..segments].iter().map(|n| usize::from(*n)).sum();
-        (0..count)
-            .map(|i| {
-                let i = if bounce { i.min(count - i) * 2 } else { i };
-                let mut position = if self.reverse { count - i } else { i } * total;
-                let mut index = 0;
-                while index + 1 < segments && position >= count * usize::from(weights[index]) {
-                    position -= count * usize::from(weights[index]);
-                    index += 1;
-                }
-                let color = curve.interpolate(
-                    self.colors[index],
-                    self.colors[(index + 1) % self.colors.len()],
-                    position as f64 / (count * usize::from(weights[index])) as f64,
-                );
-                // At 1% brightness rounding between two different channels
-                // must never briefly emit the firmware's all-zero frame.
-                if color == Color::DARK {
-                    self.colors[index]
-                } else {
-                    color
-                }
-            })
-            .collect()
+        let i = if bounce { i.min(count - i) * 2 } else { i };
+        let mut position = if self.reverse { count - i } else { i } * total;
+        let mut index = 0;
+        while index + 1 < segments && position >= count * usize::from(weights[index]) {
+            position -= count * usize::from(weights[index]);
+            index += 1;
+        }
+        let color = curve.interpolate(
+            self.colors[index],
+            self.colors[(index + 1) % self.colors.len()],
+            position as f64 / (count * usize::from(weights[index])) as f64,
+        );
+        // At 1% brightness rounding between two different channels
+        // must never briefly emit the firmware's all-zero frame.
+        if color == Color::DARK {
+            self.colors[index]
+        } else {
+            color
+        }
     }
 
     pub fn duration_ms(&self) -> usize {

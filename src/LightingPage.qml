@@ -95,7 +95,7 @@ ColumnLayout {
         visible: page.cfg.effect.enabled && !page.ui.quick
         symbol: "spark"
         selected: true
-        text: qsTr("Effects") + " · " + qsTr("On")
+        text: qsTr("Effects") + " · " + (page.cfg.effect_failed ? qsTr("Stopped") : qsTr("On"))
         hint: qsTr("Effects") + "  Alt+9"
         onClicked: page.ui.section = 8
     }

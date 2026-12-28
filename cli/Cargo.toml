@@ -1,0 +1,25 @@
+[package]
+name = "acer-kbd-cli"
+version.workspace = true
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "acer-kbd"
+path = "src/main.rs"
+
+[[bin]]
+name = "acer-kbd-watch"
+path = "src/monitor.rs"
+
+[dependencies]
+acer-kbd-core = { path = "../core" }
+base64 = "0.22"
+cxx = "1.0"
+serde_json = "1"
+
+[build-dependencies]
+cc = "1"
+cxx-build = "1.0"

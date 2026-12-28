@@ -5,25 +5,10 @@ pub mod ffi {
         type QString = cxx_qt_lib::QString;
         include!("acer-kbd/src/gui.h");
         fn run_gui(quick: bool) -> i32;
-        // Keep the Qt entry point ABI explicit across the CXX bridge.
-        #[allow(clippy::too_many_arguments)]
-        fn run_power_monitor(
-            dim: i32,
-            off: i32,
-            lock_mode: i32,
-            sleep: bool,
-            clock: bool,
-            panel: bool,
-            shutdown: bool,
-            power: bool,
-        ) -> i32;
     }
 
     extern "Rust" {
-        fn next_boundary() -> i32;
         fn studio_colors(rgba: &[u8]) -> Vec<u32>;
-        fn session_update(idle: u8, locked: bool, sleeping: bool, resume: bool) -> bool;
-        fn interrupt_update();
     }
 
     extern "RustQt" {
@@ -38,6 +23,7 @@ pub mod ffi {
         #[qproperty(bool, first_start, cxx_name = "firstStart")]
         #[qproperty(bool, enabled)]
         #[qproperty(bool, busy)]
+        #[qproperty(bool, saving)]
         #[qproperty(QString, details)]
         #[qproperty(QString, preferences)]
         #[qproperty(QString, notice)]
@@ -76,6 +62,9 @@ pub mod ffi {
             colors: &QString,
         ) -> QString;
         #[qinvokable]
+        #[cxx_name = "previewFrame"]
+        fn preview_frame(self: &Self, index: i32) -> QString;
+        #[qinvokable]
         #[cxx_name = "chooseMode"]
         fn choose_mode(self: Pin<&mut Self>, mode: &QString);
         #[qinvokable]
@@ -99,48 +88,8 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use std::pin::Pin;
 
-fn interrupt_update() {
-    acer_kbd_core::cancel_transition();
-}
-fn next_boundary() -> i32 {
-    acer_kbd_core::schedule::seconds_until_boundary()
-}
-
-// Called on the monitor's single background thread. No GUI access here.
-fn session_update(idle: u8, locked: bool, sleeping: bool, resume: bool) -> bool {
-    use std::io::Write;
-    let action = Action::Session {
-        idle,
-        locked,
-        sleeping,
-        resume,
-    };
-    let result = acer_kbd_core::apply(action).and_then(|applied| {
-        if applied.save_failed {
-            Err(Failure::SaveFailed)
-        } else {
-            Ok(applied.settings)
-        }
-    });
-    match result {
-        Ok(settings) => {
-            if std::env::var_os("ACER_KBD_QUIET").is_none() {
-                let _ = writeln!(
-                    std::io::stdout().lock(),
-                    "{}",
-                    crate::session_info(settings)
-                );
-            }
-            true
-        }
-        Err(error) => {
-            eprintln!("Keyboard session: {error}");
-            false
-        }
-    }
-}
-
 pub struct Model {
+    preview: std::cell::RefCell<Option<acer_kbd_core::effects::Program>>,
     color: QString,
     mode: QString,
     source: QString,
@@ -150,6 +99,7 @@ pub struct Model {
     first_start: bool,
     enabled: bool,
     busy: bool,
+    saving: bool,
     details: QString,
     preferences: QString,
     notice: QString,
@@ -173,6 +123,7 @@ impl Default for Model {
         let profile = settings.profile;
         let prefs = Preferences::load();
         Self {
+            preview: Default::default(),
             notice: QString::from(if prefs.is_err() {
                 "interface-error"
             } else {
@@ -190,6 +141,7 @@ impl Default for Model {
                 && std::env::var_os("OMARCHY_LOOK_SCREENSHOT").is_none(),
             enabled: settings.enabled,
             busy: false,
+            saving: false,
             details: QString::from(
                 crate::info(settings, &doc.library, false)
                     .to_string()
@@ -232,13 +184,20 @@ impl ffi::Controller {
             let effect = serde_json::from_str(&effect.to_string()).ok()?;
             let wallpaper = serde_json::from_str(&colors.to_string()).ok()?;
             let p = s.effect_preview(effect, wallpaper)?;
-            Some(serde_json::json!({"frames":p.cycle(),"colors":p.colors}).to_string())
+            let result =
+                serde_json::json!({"count":p.frame_count(),"first":p.frame(0),"colors":p.colors});
+            self.rust().preview.replace(Some(p));
+            Some(result.to_string())
         };
-        QString::from(
-            preview()
-                .as_deref()
-                .unwrap_or(r#"{"frames":[],"colors":[]}"#),
-        )
+        QString::from(preview().as_deref().unwrap_or(r#"{"count":0,"colors":[]}"#))
+    }
+    pub fn preview_frame(&self, index: i32) -> QString {
+        self.rust()
+            .preview
+            .borrow()
+            .as_ref()
+            .map(|p| QString::from(p.frame(index.max(0) as usize).to_string().as_str()))
+            .unwrap_or_default()
     }
     pub fn diagnose(mut self: Pin<&mut Self>, clear: bool) {
         if *self.busy() || std::env::var_os("OMARCHY_LOOK_SCREENSHOT").is_some() {
@@ -249,12 +208,7 @@ impl ffi::Controller {
         std::thread::spawn(move || {
             use acer_kbd_core::{Request, palette, send};
             let cleared = !clear || palette::clear();
-            let active = |unit: &str| {
-                std::process::Command::new("/usr/bin/systemctl")
-                    .args(["--user", "is-active", "--quiet", unit])
-                    .status()
-                    .is_ok_and(|s| s.success())
-            };
+            use acer_kbd_cli::active;
             let status = send(Request::Status);
             let dmi = |field: &str| {
                 std::fs::read_to_string(format!("/sys/class/dmi/id/{field}"))
@@ -285,19 +239,49 @@ impl ffi::Controller {
         self.transfer(&QString::from("edit"), command);
     }
     pub fn customize(mut self: Pin<&mut Self>, json: &QString) {
-        let result = Preferences::parse(json.to_string().as_bytes()).and_then(|prefs| {
-            if std::env::var_os("OMARCHY_LOOK_SCREENSHOT").is_none() {
-                prefs.save()?;
-            }
-            Ok(prefs)
-        });
-        match result {
-            Ok(prefs) => self.set_preferences(encode(&prefs)),
-            Err(_) => {
-                self.as_mut().set_notice(QString::default());
-                self.set_notice(QString::from("interface-error"));
-            }
+        let Ok(next) = Preferences::parse(json.to_string().as_bytes()) else {
+            self.as_mut().set_notice(QString::default());
+            self.set_notice(QString::from("interface-error"));
+            return;
+        };
+        let before =
+            Preferences::parse(self.preferences().to_string().as_bytes()).unwrap_or_default();
+        if before == next {
+            return;
         }
+        self.as_mut().set_preferences(encode(&next));
+        if !*self.saving() && std::env::var_os("OMARCHY_LOOK_SCREENSHOT").is_none() {
+            self.save_preferences(before, next);
+        }
+    }
+
+    // At most one fsync in flight. UI changes are immediate; while saving,
+    // the preferences property itself holds the newest pending snapshot.
+    fn save_preferences(mut self: Pin<&mut Self>, before: Preferences, next: Preferences) {
+        self.as_mut().set_saving(true);
+        let qt = self.qt_thread();
+        std::thread::spawn(move || {
+            let result = Preferences::update(&before, &next);
+            let fallback = result
+                .is_err()
+                .then(|| Preferences::load().unwrap_or(before));
+            let _ = qt.queue(move |mut obj| {
+                let pending = Preferences::parse(obj.preferences().to_string().as_bytes()).ok();
+                if let Some(fallback) = fallback {
+                    obj.as_mut().set_preferences(encode(&fallback));
+                    obj.as_mut().set_notice(QString::default());
+                    obj.as_mut().set_notice(QString::from("interface-error"));
+                } else if let Some(latest) = pending
+                    && latest != next
+                {
+                    obj.save_preferences(next, latest);
+                    return;
+                } else if let Ok(saved) = result {
+                    obj.as_mut().set_preferences(encode(&saved));
+                }
+                obj.set_saving(false);
+            });
+        });
     }
 
     pub fn transfer(mut self: Pin<&mut Self>, operation: &QString, path: &QString) {
@@ -369,7 +353,7 @@ impl ffi::Controller {
                 if applied.save_failed {
                     return Err(Failure::SaveFailed);
                 }
-                prefs.save()?;
+                prefs.save().map_err(|_| Failure::SaveFailed)?;
                 Ok(Some((applied, Some(prefs))))
             })();
             let _ = qt.queue(move |mut obj| {
@@ -399,7 +383,12 @@ impl ffi::Controller {
                     Err(Failure::InvalidProfile | Failure::InvalidInput | Failure::IoError) => {
                         obj.as_mut().set_notice(QString::from("file-error"))
                     }
-                    Err(e) => obj.as_mut().set_status_code(QString::from(e.code())),
+                    Err(e) => {
+                        if let Ok(doc) = crate::Document::read() {
+                            obj.as_mut().show_settings(doc.lighting, &doc.library);
+                        }
+                        obj.as_mut().set_status_code(QString::from(e.code()));
+                    }
                 }
                 obj.as_mut().set_busy(false);
                 let next = obj.as_mut().rust_mut().pending.take();
@@ -419,6 +408,12 @@ impl ffi::Controller {
             && let Ok(doc) = crate::Document::read()
         {
             self.as_mut().show_settings(doc.lighting, &doc.library);
+            if !*self.saving()
+                && std::env::var_os("OMARCHY_LOOK_SCREENSHOT").is_none()
+                && let Ok(prefs) = Preferences::load()
+            {
+                self.as_mut().set_preferences(encode(&prefs));
+            }
         }
     }
 
@@ -531,6 +526,7 @@ impl ffi::Controller {
             if matches!(
                 action,
                 Action::Power(false)
+                    | Action::ChooseBrightness(_)
                     | Action::ChooseColor(_)
                     | Action::ChooseMode(_)
                     | Action::Configure(acer_kbd_core::options::Change::Algorithm(_))

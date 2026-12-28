@@ -520,6 +520,10 @@ pub struct Applied {
 }
 
 fn lock_settings(app_dir: &Path) -> Result<File, Failure> {
+    lock_file(&app_dir.join("profile.lock"))
+}
+
+fn lock_file(path: &Path) -> Result<File, Failure> {
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -527,7 +531,7 @@ fn lock_settings(app_dir: &Path) -> Result<File, Failure> {
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(app_dir.join("profile.lock"))
+        .open(path)
         .map_err(|_| Failure::IoError)?;
     if !lock.metadata().map_err(|_| Failure::IoError)?.is_file() {
         return Err(Failure::UnsafeLock);
@@ -771,6 +775,7 @@ fn apply_document(
     let mut request = resolve_output(previous, &mut settings, output_action, supply)?;
     let mut previous = previous;
     let mut handoff = None;
+    let mut missing_owner = false;
     if previous.effect.enabled || settings.effect.enabled {
         let next = if previous.subscriptions() == settings.subscriptions() {
             settings.program(supply)
@@ -779,7 +784,17 @@ fn apply_document(
             None
         };
         let force = request.is_some() || matches!(action, Action::TestPower | Action::TestWhite);
-        handoff = effects::handoff(&app_dir, next, force)?;
+        let needs_owner = next.is_some();
+        handoff = match effects::handoff(&app_dir, next, force) {
+            // A failed IPC exchange must not veto an Off. The hardware
+            // helper revokes any surviving writer under the keyboard lock.
+            Err(_) if matches!(request, Some(Request::Off | Request::FadeOff { .. })) => {
+                request = Some(Request::Off);
+                None
+            }
+            other => other?,
+        };
+        missing_owner = needs_owner && handoff.is_none();
         if let Some(frame) = handoff.as_ref().and_then(|h| h.frame) {
             previous.interrupted_rgb = Some(frame);
             settings.interrupted_rgb = Some(frame);
@@ -830,7 +845,12 @@ fn apply_document(
             save_failed: false,
         });
     }
-    let reply = request.map(hardware).transpose()?;
+    let mut reply = request.map(&mut hardware).transpose()?;
+    if action == Action::Power(false) && reply.is_some_and(|r| r.interrupted_rgb.is_some()) {
+        // A session event may have interrupted a manual fade-out. It must
+        // never leave the LEDs lit while the saved state says Off.
+        reply = Some(hardware(Request::Off)?);
+    }
     settings.interrupted_rgb = reply.and_then(|r| r.interrupted_rgb);
     document.lighting = settings;
     let save_failed = (document != original || action == Action::Restore)
@@ -842,7 +862,8 @@ fn apply_document(
         h.commit()?;
     }
     Ok(Applied {
-        monitor_changed: previous.subscriptions() != settings.subscriptions()
+        monitor_changed: missing_owner
+            || previous.subscriptions() != settings.subscriptions()
             || original.library.periods != document.library.periods,
         library: document.library,
         settings,
@@ -1803,6 +1824,29 @@ mod tests {
             );
         }
         assert_eq!(fs::read_to_string(file).unwrap(), "{");
+    }
+
+    #[test]
+    fn interrupted_manual_off_finishes_before_a_session_event_can_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut calls = Vec::new();
+        let result = apply_in(dir.path(), Action::Power(false), |request| {
+            calls.push(request);
+            let fading = matches!(request, Request::FadeOff { .. });
+            Ok(Reply {
+                enabled: fading,
+                firmware_level: if fading { 2 } else { 0 },
+                requested_brightness: None,
+                interrupted_rgb: fading.then_some(Color::DEFAULT),
+            })
+        })
+        .unwrap();
+        assert!(matches!(
+            calls.as_slice(),
+            [Request::FadeOff { .. }, Request::Off]
+        ));
+        assert!(!result.settings.enabled);
+        assert!(!Document::load_from(dir.path()).unwrap().lighting.enabled);
     }
 
     #[test]

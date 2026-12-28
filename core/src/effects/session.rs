@@ -8,7 +8,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, FromRawFd},
         unix::net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -17,6 +17,46 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
+
+// Blocking AF_UNIX connect can hang indefinitely on a full accept queue;
+// SO_RCVTIMEO does not cover it. Linux returns EAGAIN for that case.
+fn connect(path: &Path) -> io::Result<UnixStream> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    // SAFETY: sockaddr_un consists of integer fields only.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    addr.sun_family = libc::AF_UNIX as _;
+    for (out, byte) in addr.sun_path.iter_mut().zip(bytes) {
+        *out = *byte as _;
+    }
+    // SAFETY: the descriptor is fresh and transferred exactly once. The
+    // initialized address remains live for the duration of connect.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            0,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    if unsafe {
+        libc::connect(
+            fd,
+            std::ptr::addr_of!(addr).cast(),
+            std::mem::size_of_val(&addr) as _,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
 
 fn socket(app: &Path) -> Option<PathBuf> {
     Some(runtime_path(app)?.with_extension("sock"))
@@ -61,7 +101,11 @@ pub(crate) fn handoff(
     let Some(path) = socket(app) else {
         return Ok(None);
     };
-    let mut stream = match UnixStream::connect(path) {
+    exchange(&path, next, force)
+}
+
+fn exchange(path: &Path, next: Option<Program>, force: bool) -> Result<Option<Handoff>, Failure> {
+    let mut stream = match connect(path) {
         Ok(s) => s,
         // The first update starts systemd after the new profile is saved.
         Err(e)
@@ -74,8 +118,14 @@ pub(crate) fn handoff(
         }
         Err(_) => return Err(Failure::MonitorUnavailable),
     };
+    let timeout = if force && next.is_none() {
+        Duration::from_millis(650)
+    } else {
+        TIMEOUT
+    };
     let frame = stream
-        .set_read_timeout(Some(TIMEOUT))
+        .set_read_timeout(Some(timeout))
+        .and_then(|_| stream.set_write_timeout(Some(timeout)))
         .and_then(|_| write(&mut stream, &(next, force)))
         .and_then(|_| read(&mut stream))
         .map_err(|_| Failure::MonitorUnavailable)?;
@@ -123,6 +173,7 @@ impl Running {
 
 fn update(mut stream: UnixStream, running: &mut Option<Running>) -> io::Result<()> {
     stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
     let (mut next, force): (Option<Program>, bool) = read(&mut stream)?;
     if next.as_ref().is_some_and(|p| !p.valid()) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -154,8 +205,20 @@ fn update(mut stream: UnixStream, running: &mut Option<Running>) -> io::Result<(
     Ok(())
 }
 
-fn serve(listener: UnixListener) -> io::Result<()> {
+pub fn failed() -> bool {
+    let Some(path) = config_dir().and_then(|d| socket(&d.join("acer-kbd"))) else {
+        return false;
+    };
+    // The owner lock is held for the life of the event loop. A socket file
+    // alone survives SIGKILL and cannot tell the UI whether Retry is needed.
+    path.with_extension("failed").is_file()
+        || !path.exists()
+        || fs::File::open(path.with_extension("owner")).is_ok_and(|f| f.try_lock_shared().is_ok())
+}
+
+fn serve(listener: UnixListener, failed: &Path) -> io::Result<()> {
     let mut running: Option<Running> = None;
+    let _ = fs::remove_file(failed);
     loop {
         let output = running.as_ref().and_then(|r| r.child.stdout.as_ref());
         let mut fds =
@@ -176,12 +239,22 @@ fn serve(listener: UnixListener) -> io::Result<()> {
             && let Some(old) = running.take()
             && let Err(e) = old.stop()
         {
+            let _ = fs::write(failed, b"helper");
             eprintln!("Effect stopped: {e}");
         }
-        if fds[0].revents != 0
-            && let Err(e) = update(listener.accept()?.0, &mut running)
-        {
-            eprintln!("Effect update: {e}");
+        if fds[0].revents != 0 {
+            match update(listener.accept()?.0, &mut running) {
+                Ok(()) if running.is_some() && failed.exists() => {
+                    let _ = fs::remove_file(failed);
+                }
+                Err(e) => {
+                    if running.is_none() {
+                        let _ = fs::write(failed, b"update");
+                    }
+                    eprintln!("Effect update: {e}");
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -198,7 +271,7 @@ pub fn listen() -> Result<(), Failure> {
         .name("kbd-effects".into())
         .spawn(move || {
             let _owner = owner;
-            if let Err(e) = serve(listener) {
+            if let Err(e) = serve(listener, &path.with_extension("failed")) {
                 eprintln!("Effect monitor: {e}");
                 std::process::exit(1);
             }
@@ -210,6 +283,19 @@ pub fn listen() -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopped_owner_does_not_block_an_off_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let start = std::time::Instant::now();
+        let result = exchange(&path, None, true);
+        assert!(matches!(result, Err(Failure::MonitorUnavailable)));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        drop(listener);
+        assert!(exchange(&path, None, true).unwrap().is_none());
+    }
 
     #[test]
     fn unchanged_plan_keeps_child_and_stop_waits_for_last_frame() {

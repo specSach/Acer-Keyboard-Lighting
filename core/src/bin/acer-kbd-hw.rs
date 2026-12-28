@@ -6,7 +6,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
     path::Path,
     process::{Command, ExitCode, Stdio},
     thread,
@@ -222,14 +225,46 @@ fn with_acpi<T>(operation: impl FnOnce() -> Result<T, Failure>) -> Result<T, Fai
 }
 
 fn cancelled(timeout_ms: i32) -> bool {
-    let mut fd = libc::pollfd {
-        fd: libc::STDIN_FILENO,
+    interrupted(timeout_ms, -1)
+}
+
+fn interrupted(timeout_ms: i32, revoke: i32) -> bool {
+    let mut fds = [libc::STDIN_FILENO, revoke].map(|fd| libc::pollfd {
+        fd,
         events: libc::POLLIN,
         revents: 0,
-    };
-    // SAFETY: fd is a valid, writable single pollfd. EOF, input and errors
+    });
+    // SAFETY: poll borrows both entries. EOF, input and errors
     // all cancel; the privileged helper never parses data from the caller.
-    unsafe { libc::poll(&mut fd, 1, timeout_ms) != 0 }
+    unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) != 0 }
+}
+
+// Under the keyboard lock, revoke older effect writers even if their session
+// owner is wedged. This changes metadata in /run once, never on a frame.
+fn revoke(lock: &File) -> Result<(), Failure> {
+    lock.set_modified(std::time::SystemTime::now())
+        .map_err(|_| Failure::IoError)
+}
+
+fn watch_revocation(lock: &File) -> Result<File, Failure> {
+    let path = std::ffi::CString::new(format!("/proc/self/fd/{}", lock.as_raw_fd())).unwrap();
+    // SAFETY: the returned fd is fresh, and path is NUL terminated.
+    let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    if raw < 0 {
+        return Err(Failure::IoError);
+    }
+    let watch = unsafe { File::from_raw_fd(raw) };
+    if unsafe {
+        libc::inotify_add_watch(
+            raw,
+            path.as_ptr(),
+            libc::IN_ATTRIB | libc::IN_MODIFY | libc::IN_DELETE_SELF,
+        )
+    } < 0
+    {
+        return Err(Failure::IoError);
+    }
+    Ok(watch)
 }
 
 fn animate(
@@ -279,7 +314,10 @@ fn animate(
 
 fn run(request: Request) -> Result<Reply, Failure> {
     check_machine()?;
-    let _keyboard_lock = take_lock(KBD_LOCK, true)?;
+    let keyboard_lock = take_lock(KBD_LOCK, true)?.ok_or(Failure::UnsafeLock)?;
+    if !matches!(request, Request::Status) {
+        revoke(&keyboard_lock)?;
+    }
     let write = |color: Color| with_acpi(|| set_rgb(&mut evaluate, color.scaled(Level::FULL)));
     if let Request::FadeOff { from, transition } = request {
         if with_acpi(|| read_power(&mut evaluate))? != 2 {
@@ -469,10 +507,13 @@ fn effect(text: &str) -> Result<Color, Failure> {
     if cancelled(0) {
         return Ok(program.from.unwrap_or(program.base));
     }
-    {
-        let _keyboard_lock = take_lock(KBD_LOCK, true)?;
+    let watch = {
+        let lock = take_lock(KBD_LOCK, true)?.ok_or(Failure::UnsafeLock)?;
         with_acpi(|| expect_power(&mut evaluate, 2))?;
-    }
+        revoke(&lock)?;
+        watch_revocation(&lock)?
+    };
+    let stop = |timeout| interrupted(timeout, watch.as_raw_fd());
     play(
         &program,
         |color| {
@@ -480,13 +521,13 @@ fn effect(text: &str) -> Result<Color, Failure> {
             // shared ACPI lock. EOF on the owner's pipe cancels even during a wait.
             let _keyboard_lock = take_lock(KBD_LOCK, true)?;
             with_acpi(|| {
-                if cancelled(0) {
+                if stop(0) {
                     return Err(Failure::ControllerBusy);
                 }
                 set_rgb(&mut evaluate, color.scaled(Level::FULL))
             })
         },
-        cancelled,
+        stop,
     )
 }
 
@@ -528,6 +569,19 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn another_writer_revokes_a_stalled_effect_without_a_frame() {
+        let lock = tempfile::tempfile().unwrap();
+        let watch = watch_revocation(&lock).unwrap();
+        let mut fd = libc::pollfd {
+            fd: watch.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 0) }, 0);
+        revoke(&lock).unwrap();
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 100) }, 1);
+    }
     #[test]
     fn effect_skips_duplicates_and_reports_last_confirmed_frame() {
         let s = acer_kbd_core::Settings::default();

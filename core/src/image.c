@@ -3,6 +3,26 @@
 #include <turbojpeg.h>
 #include <webp/decode.h>
 #include <libswscale/swscale.h>
+#include <dlfcn.h>
+#include <pthread.h>
+
+// Only an uncached WebP needs swscale. Loading it at startup also maps
+// libavutil and the video drivers for every key-light and status command.
+// Match the exact build-time ABI; decode() falls back to ffmpeg if absent.
+#define STRINGIFY_(v) #v
+#define STRINGIFY(v) STRINGIFY_(v)
+static pthread_once_t scaler_once = PTHREAD_ONCE_INIT;
+static __typeof__(&sws_getContext) create_scaler;
+static __typeof__(&sws_scale) scale_rows;
+static __typeof__(&sws_freeContext) free_scaler;
+
+static void init_scaler(void) {
+    void *lib = dlopen("libswscale.so." STRINGIFY(LIBSWSCALE_VERSION_MAJOR), RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return;
+    create_scaler = dlsym(lib, "sws_getContext");
+    scale_rows = dlsym(lib, "sws_scale");
+    free_scaler = dlsym(lib, "sws_freeContext");
+}
 
 static int scale(WebPDecoderConfig *config, uint8_t *rgb, int width, int height) {
     const WebPYUVABuffer *yuv = &config->output.u.YUVA;
@@ -18,12 +38,14 @@ static int scale(WebPDecoderConfig *config, uint8_t *rgb, int width, int height)
     }
     uint8_t *dst[] = {rgb, NULL, NULL, NULL};
     int step[] = {width * 3, 0, 0, 0};
-    struct SwsContext *s = sws_getContext(config->input.width, config->input.height, format,
+    pthread_once(&scaler_once, init_scaler);
+    if (!create_scaler || !scale_rows || !free_scaler) return 0;
+    struct SwsContext *s = create_scaler(config->input.width, config->input.height, format,
                                           width, height, AV_PIX_FMT_RGB24, SWS_AREA, NULL, NULL, NULL);
     if (!s)
         return 0;
-    int rows = sws_scale(s, src, strides, 0, config->input.height, dst, step);
-    sws_freeContext(s);
+    int rows = scale_rows(s, src, strides, 0, config->input.height, dst, step);
+    free_scaler(s);
     return rows == height;
 }
 

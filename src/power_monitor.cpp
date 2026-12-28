@@ -2,8 +2,6 @@
 #include "power_monitor.h"
 #include <QCoreApplication>
 #include <QDBusConnection>
-#include <QDBusConnectionInterface>
-#include <QDBusServiceWatcher>
 #include <QProcess>
 #include <QDateTime>
 #include <QDir>
@@ -18,56 +16,9 @@
 #include <libudev.h>
 #include "idle.h"
 #include "output_power.h"
-#include <QtQml/qqmlregistration.h>
-#include "acer-kbd/src/controller.cxxqt.h"
+#include "acer-kbd-cli/src/monitor.rs.h"
 #include <QThreadPool>
 #include <map>
-
-PowerEvents::PowerEvents(bool power) {
-    auto bus = QDBusConnection::systemBus();
-    m_settle.setSingleShot(true);
-    bus.connect("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
-                "PrepareForSleep", this, SLOT(resumed(bool)));
-    if (!power) return;
-    const QString service = "org.freedesktop.UPower";
-    auto *watcher = new QDBusServiceWatcher(service, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
-    connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
-            [this](const QString &, const QString &, const QString &owner) {
-                m_connected = !owner.isEmpty();
-                supplyChanged();
-            });
-    connect(&m_settle, &QTimer::timeout, this, &PowerEvents::changed);
-    m_connected = bus.isConnected() && bus.interface()->isServiceRegistered(service).value();
-    for (const auto &path : {"/org/freedesktop/UPower", "/org/freedesktop/UPower/devices/DisplayDevice",
-                             "/org/freedesktop/UPower/devices/line_power_AC"}) {
-        bus.connect(service, path, "org.freedesktop.DBus.Properties", "PropertiesChanged", this,
-                    SLOT(propertiesChanged(QString, QVariantMap, QStringList)));
-    }
-}
-
-void PowerEvents::propertiesChanged(const QString &, const QVariantMap &values,
-                                    const QStringList &invalidated) {
-    // Ignore time-to-empty and energy-rate updates. They do not change the
-    // brightness policy and can arrive much more often than battery levels.
-    for (const auto &key : {"Online", "OnBattery", "Percentage", "State", "IsPresent"}) {
-        if (values.contains(key) || invalidated.contains(key)) {
-            supplyChanged();
-            return;
-        }
-    }
-}
-
-void PowerEvents::supplyChanged() { m_settle.start(250); }
-void PowerEvents::resumed(bool sleeping) {
-    m_settle.stop();
-    emit preparing(sleeping);
-}
-
-void PowerEvents::sessionProperties(const QString &interface, const QVariantMap &values,
-                                    const QStringList &) {
-    if (interface == "org.freedesktop.login1.Session" && values.contains("LockedHint"))
-        emit lockChanged(values.value("LockedHint").toBool());
-}
 
 namespace {
 struct Idle {
@@ -203,7 +154,8 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bo
     bool running = false;
     bool pending = false, locked = false, sleeping = false;
     int level = 0, retries = 0;
-    bool resume = false, recovering = false;
+    bool resume = false, recovering = false, refreshAfterResume = false;
+    bool checkingInitialLock = false;
     bool lock = lockMode != 0;
     const bool track = lockMode >= 2;
     bool blanked = false;
@@ -226,6 +178,7 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bo
     retry.setSingleShot(true);
     auto sync = [&] {
         retry.stop();
+        if (checkingInitialLock && !sleeping) return;
         // Keep only one pending update if more signals arrive during a fade.
         pending = running;
         if (pending) {
@@ -265,7 +218,8 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bo
             auto *fd=new QSocketNotifier(udev_monitor_get_fd(brightness.get()),QSocketNotifier::Read,&app);
             QObject::connect(fd,&QSocketNotifier::activated,&app,[&]{
                 if (auto *device=udev_monitor_receive_device(brightness.get())) {
-                    if (!sleeping && !resume && !(recovering && running)) settle.start(160);
+                    if (!sleeping && recovering && running) refreshAfterResume = true;
+                    else if (!sleeping && !resume) settle.start(160);
                     udev_device_unref(device);
                 }
             });
@@ -273,7 +227,8 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bo
     }
     if (power)
         QObject::connect(&events, &PowerEvents::changed, &app, [&] {
-            if (!sleeping && !resume && !settle.isActive() && !(recovering && running))
+            if (!sleeping && recovering && running) refreshAfterResume = true;
+            else if (!sleeping && !resume && !settle.isActive())
                 sync();
         });
     Idle idle;
@@ -314,24 +269,49 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bo
                 offsets[path] = QFileInfo(path).size();
         }
     };
+    QTimer queryTimeout;
+    QProcess query;
+    queryTimeout.setSingleShot(true);
+    bool queryAgain = false;
     auto checkLock = [&] {
-        QProcess query;
+        if (query.state() != QProcess::NotRunning) {
+            queryAgain = true;
+            return;
+        }
+        queryTimeout.start(800);
         query.start("/usr/share/omarchy/bin/omarchy-shell", {"lock", "isLocked"});
-        if (query.waitForFinished(800) && query.exitCode() == 0) {
-            auto result = query.readAllStandardOutput().trimmed();
-            if (result == "true" || result == "false")
-                emit events.lockChanged(result == "true");
-        } else
-            query.kill();
     };
     // With DPMS, the display itself is authoritative, even on the lock screen.
     lock = lock && !(lockMode == 2 && idle.manager);
     settle.stop();
     if (lock) {
+        checkingInitialLock = true;
+        QObject::connect(&queryTimeout, &QTimer::timeout, &query, &QProcess::kill);
+        auto finishQuery = [&](bool ok) {
+            queryTimeout.stop();
+            const auto result = query.readAllStandardOutput().trimmed();
+            if (queryAgain) {
+                queryAgain = false;
+                checkLock();
+                return;
+            }
+            if (ok && (result == "true" || result == "false"))
+                emit events.lockChanged(result == "true");
+            if (checkingInitialLock) {
+                checkingInitialLock = false;
+                if (!sleeping && !settle.isActive()) settle.start(0);
+            }
+        };
+        QObject::connect(&query, &QProcess::finished, &app, [finishQuery](int code, QProcess::ExitStatus status) {
+            finishQuery(status == QProcess::NormalExit && code == 0);
+        });
+        QObject::connect(&query, &QProcess::errorOccurred, &app, [finishQuery](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) finishQuery(false);
+        });
         QObject::connect(&events, &PowerEvents::lockChanged, &app, [&](bool next) {
             if (locked != next) {
                 locked = next;
-                settle.start(40);
+                if (!sleeping && !resume) settle.start(40);
             }
         });
         const auto session = qEnvironmentVariable("XDG_SESSION_ID");
@@ -365,18 +345,24 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bo
                 (data.contains("session-locked=") || data.contains("unlocked")))
                 checkLock();
         });
-        checkLock();
-        settle.stop();
+        QTimer::singleShot(0, &app, checkLock);
     }
     // One absolute wake-up per boundary, also invalidated by clock changes.
     const int clockFd = clock ? timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK) : -1;
     auto schedule = [&] {
         if (clockFd < 0)
             return;
-        const auto next = QDateTime::currentDateTime().addSecs(next_boundary());
+        const auto now = QDateTime::currentDateTimeUtc();
+        auto next = now.addSecs(next_boundary());
+        // A DST jump changes wall time without adjusting CLOCK_REALTIME.
+        // Re-evaluate the local calendar at the jump, including repeated hours.
+        const auto transition = QTimeZone::systemTimeZone().nextTransition(now).atUtc;
+        if (transition.isValid() && transition > now && transition < next)
+            next = transition;
         itimerspec timer{};
         timer.it_value.tv_sec = next.toSecsSinceEpoch();
-        timerfd_settime(clockFd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &timer, nullptr);
+        if (timerfd_settime(clockFd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &timer, nullptr) < 0)
+            QTimer::singleShot(0, &app, [&app]{ app.exit(1); });
     };
     QFileSystemWatcher timezone;
     if (clock) {
@@ -392,17 +378,28 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bo
             sync();
         });
         timezone.addPath("/etc/localtime");
-        QObject::connect(&timezone, &QFileSystemWatcher::fileChanged, &app, [&] {
+        timezone.addPath("/etc");
+        auto zone = QFileInfo("/etc/localtime").canonicalFilePath();
+        auto refreshZone = [&timezone, &schedule, &sync, zone](const QString &path) mutable {
+            const auto next = QFileInfo("/etc/localtime").canonicalFilePath();
+            if (path == "/etc" && next == zone) return;
+            zone = next;
+            const auto watched = timezone.files();
+            if (!watched.isEmpty()) timezone.removePaths(watched);
             timezone.addPath("/etc/localtime");
+            tzset();
             schedule();
             sync();
-        });
+        };
+        QObject::connect(&timezone, &QFileSystemWatcher::fileChanged, &app, refreshZone);
+        QObject::connect(&timezone, &QFileSystemWatcher::directoryChanged, &app, refreshZone);
     }
     QObject::connect(&events, &PowerEvents::preparing, &app, [&](bool goingDown) {
         if (sleep)
             sleeping = goingDown;
         retries = 0;
         resume = false;
+        refreshAfterResume = false;
         if (goingDown) {
             if (sleep) {
                 settle.stop();
@@ -424,7 +421,7 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bo
         if (sleeping && !pending)
             inhibitor = QDBusUnixFileDescriptor();
         const bool failed = !ok;
-        if (failed && recovering && !sleeping) resume = true;
+        if (failed && recovering && !sleeping && (pending || retries < 4)) resume = true;
         if (pending) {
             sync();
         } else if (failed && !sleeping && retries < 4) {
@@ -432,10 +429,14 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bo
         } else {
             if (failed) qWarning("Keyboard update failed after %d attempts", retries + 1);
             retries = 0;
+            if (refreshAfterResume && !sleeping && !failed) settle.start(40);
+            refreshAfterResume = false;
         }
     }, Qt::QueuedConnection);
-    QTimer::singleShot(0, &app, sync);
+    if (!lock) QTimer::singleShot(0, &app, sync);
     const int result = app.exec();
+    QObject::disconnect(&query, nullptr, &app, nullptr);
+    if (query.state() != QProcess::NotRunning) query.kill();
     if (clockFd >= 0)
         close(clockFd);
     return result;

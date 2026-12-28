@@ -42,7 +42,7 @@ ColumnLayout {
     readonly property var samples: wallpaper ? JSON.parse(ui.backend.samples).gradient || [] : []
     readonly property var preview: JSON.parse(ui.backend.effectFrames(ui.backend.details,
         JSON.stringify(draft), JSON.stringify(samples)))
-    readonly property bool usable: preview.frames.length > 0 && !(wallpaper && ui.backend.analyzing)
+    readonly property bool usable: preview.count > 0 && !(wallpaper && ui.backend.analyzing)
     property int frame: 0
     property double start: 0
     spacing: 10
@@ -65,7 +65,7 @@ ColumnLayout {
     }
     Timer {
         id: demo
-        interval: page.usable ? Math.round(page.draft.seconds * 1000 / page.preview.frames.length) : 200
+        interval: page.usable ? Math.round(page.draft.seconds * 1000 / page.preview.count) : 200
         repeat: true
         onTriggered: {
             const elapsed = Date.now() - page.start;
@@ -88,7 +88,8 @@ ColumnLayout {
     }
     KeyboardView {
         visible: page.ui.prefs.keyboard || demo.running
-        tint: page.preview.frames[page.frame] || page.cfg.output_color
+        tint: page.frame && page.usable ? page.ui.backend.previewFrame(page.frame)
+                                        : (page.preview.first || page.cfg.output_color)
         brightness: 100
         animate: false
     }
@@ -145,7 +146,7 @@ ColumnLayout {
             objectName: "applyEffect"
             Layout.fillWidth: true
             primary: true
-            enabled: page.ui.ready && page.usable && (!page.saved.enabled || !!page.ui.effectDraft)
+            enabled: page.ui.ready && page.usable && (!page.saved.enabled || !!page.ui.effectDraft || page.cfg.effect_failed)
             text: page.saved.enabled ? qsTr("Apply") : qsTr("Start effect")
             onClicked: {
                 demo.stop();
@@ -167,6 +168,7 @@ ColumnLayout {
     Note {
         text: !page.usable ? (page.ui.backend.analyzing ? qsTr("Analyzing…") : qsTr("No wallpaper palette available."))
               : !page.saved.enabled ? qsTr("Preview one cycle on screen before starting the effect.")
+              : page.cfg.effect_failed ? qsTr("Effect stopped unexpectedly. Check diagnostics and press Apply to retry.")
               : !page.cfg.effective_brightness || page.cfg.state.effect_paused || !page.cfg.effect_supply || page.cfg.active_power === "critical"
               ? qsTr("Effect paused by lighting, idle or power settings.")
               : qsTr("Selected effect: %1").arg(page.labels[page.patterns.indexOf(page.saved.pattern)])

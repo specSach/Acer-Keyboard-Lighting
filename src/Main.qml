@@ -27,6 +27,7 @@ ApplicationWindow {
     readonly property var cfg: JSON.parse(controller.details)
     readonly property var prefs: JSON.parse(controller.preferences)
     property bool quick: quickLaunch
+    property bool closingAfterSave: false
     readonly property bool compact: quick || width < 735 || height < 620
     readonly property bool ready: controller.available && !controller.busy && !selection.running
     readonly property string selectedMode: selection.mode || selection.applyingMode || controller.mode
@@ -74,8 +75,12 @@ ApplicationWindow {
             event.accepted = false;
             return;
         }
-        if (!quick && prefs.remember && visibility === Window.Windowed && (width !== prefs.width || height !== prefs.height))
+        if (!closingAfterSave && !quick && prefs.remember && visibility === Window.Windowed && (width !== prefs.width || height !== prefs.height))
             updatePrefs({width, height});
+        if (controller.saving) {
+            closingAfterSave = true;
+            event.accepted = false;
+        }
     }
     onPrefsChanged: if (prefs && prefs.language) {
         appLocale.select(prefs.language);
@@ -210,6 +215,10 @@ ApplicationWindow {
     Timer { id: clearMessage; interval: 3800; onTriggered: win.message = "" }
     Controller {
         id: controller
+        onSavingChanged: if (!saving && win.closingAfterSave) Qt.callLater(() => {
+            win.close();
+            win.closingAfterSave = false;
+        })
         powerDetails: win.section === 3 || win.section === 8
         onPowerDetailsChanged: if (powerDetails) reload()
         onBusyChanged: if (busy) {

@@ -19,7 +19,7 @@ static int showWindow(int (*test)(QQuickWindow *), bool quick) {
     QGuiApplication app(argc, argv);
     app.setOrganizationName("AcerKbd");
     app.setApplicationName("acer-kbd");
-    app.setApplicationVersion("1.0.0-rc.1");
+    app.setApplicationVersion("1.0.0");
     app.setDesktopFileName("acer-kbd");
     app.setWindowIcon(QIcon(":/acer-kbd.svg"));
     QQuickStyle::setStyle("Material");

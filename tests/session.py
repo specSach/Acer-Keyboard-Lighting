@@ -68,6 +68,14 @@ with tempfile.TemporaryDirectory() as home:
     assert len(saved) == 1 and not json.loads(saved[0].read_bytes())["lighting"]["enabled"]
     subprocess.run([binary, "login"], env=env, check=True, timeout=3)
     assert list(backups.glob("*.json")) == saved
+    interface = profile.parent / "interface.json"
+    interface.write_bytes(b'{damaged')
+    (backups / "version").write_text("older")
+    subprocess.run([binary, "login"], env=env, check=True, timeout=3)
+    assert profile.read_bytes() == original
+    assert not json.loads(interface.read_bytes())["restore"]
+    assert next(profile.parent.glob("damaged-interface-*.json")).read_bytes() == b'{damaged'
+    assert len(list(backups.glob("*.json"))) == 2
     for name, color in colors.items():
         s = command("algorithm", name)
         assert s["color"] == color and s["version"] == 2

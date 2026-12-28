@@ -4,11 +4,10 @@ version = 4
 
 [[package]]
 name = "acer-kbd"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
+ "acer-kbd-cli",
  "acer-kbd-core",
- "base64",
- "cc",
  "cxx",
  "cxx-qt",
  "cxx-qt-build",
@@ -17,8 +16,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "acer-kbd-cli"
+version = "1.0.0"
+dependencies = [
+ "acer-kbd-core",
+ "base64",
+ "cc",
+ "cxx",
+ "cxx-build",
+ "serde_json",
+]
+
+[[package]]
 name = "acer-kbd-core"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "cc",
  "libc",

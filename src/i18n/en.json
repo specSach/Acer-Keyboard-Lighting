@@ -93,6 +93,8 @@
     "Edit color": "Edit color",
     "Editing theme: %1": "Editing theme: %1",
     "Effect paused by lighting, idle or power settings.": "Effect paused by lighting, idle or power settings.",
+    "Effect stopped unexpectedly. Check diagnostics and press Apply to retry.": "Effect stopped unexpectedly. Check diagnostics and press Apply to retry.",
+    "Stopped": "Stopped",
     "Effects": "Effects",
     "Effects pause on idle, display off, sleep and critical battery. The active brightness limit always wins.": "Effects pause on idle, display off, sleep and critical battery. The active brightness limit always wins.",
     "Enter coordinates in tenths of a degree. Computed locally. Manual hours apply during polar day and night.": "Enter coordinates in tenths of a degree. Computed locally. Manual hours apply during polar day and night.",

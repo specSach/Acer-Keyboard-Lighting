@@ -118,10 +118,107 @@ impl Preferences {
         Self::parse(&read(&path)?)
     }
 
+    fn lock(path: &Path) -> Result<fs::File, Failure> {
+        let dir = path.parent().ok_or(Failure::IoError)?;
+        fs::create_dir_all(dir).map_err(|_| Failure::IoError)?;
+        crate::lock_file(&dir.join("interface.lock"))
+    }
+
+    // Called at login/open only. Preserve the invalid file before replacing
+    // it and never assume the user opted into login restore on parse failure.
+    pub fn repair() -> Result<(), Failure> {
+        let path = Self::path()?;
+        if Self::load() != Err(Failure::InvalidProfile) {
+            return Ok(());
+        }
+        let _guard = Self::lock(&path)?;
+        if Self::load() != Err(Failure::InvalidProfile) {
+            return Ok(());
+        }
+        let mut copy = tempfile::Builder::new()
+            .prefix("damaged-interface-")
+            .suffix(".json")
+            .tempfile_in(path.parent().unwrap())
+            .map_err(|_| Failure::IoError)?;
+        let mut source = fs::File::open(&path).map_err(|_| Failure::IoError)?;
+        std::io::copy(&mut source, &mut copy).map_err(|_| Failure::IoError)?;
+        copy.as_file().sync_all().map_err(|_| Failure::IoError)?;
+        copy.keep().map_err(|_| Failure::IoError)?;
+        let mut prefs = Backup::latest().map(|b| b.interface).unwrap_or_default();
+        prefs.restore = false;
+        write(&path, &prefs)?;
+        eprintln!("Recovered interface.json; login restore disabled. Original retained.");
+        Ok(())
+    }
+
     pub fn save(&self) -> Result<(), Failure> {
         let path = Self::path()?;
-        fs::create_dir_all(path.parent().unwrap()).map_err(|_| Failure::IoError)?;
+        let _guard = Self::lock(&path)?;
+        if Self::load().as_ref() == Ok(self) {
+            return Ok(());
+        }
         write(&path, self)
+    }
+
+    // Merge edits made in different windows. A stale selection must not
+    // silently replace another window's palette or re-add a removed favorite.
+    fn merge(&mut self, before: &Self, after: &Self) -> Result<(), Failure> {
+        macro_rules! fields {
+            ($($field:ident),*) => { $(if before.$field!=after.$field { self.$field=after.$field.clone(); })* };
+        }
+        fields!(
+            appearance, language, animations, keyboard, remember, restore, width, height
+        );
+        for key in before.palettes.keys().chain(after.palettes.keys()) {
+            let old = before.palettes.get(key);
+            let new = after.palettes.get(key);
+            if old == new || self.palettes.get(key) == new {
+                continue;
+            }
+            if self.palettes.get(key) != old {
+                return Err(Failure::InvalidInput);
+            }
+            if let Some(colors) = new {
+                self.palettes.insert(key.clone(), *colors);
+            } else {
+                self.palettes.remove(key);
+            }
+        }
+        if self.favorites == before.favorites {
+            self.favorites.clone_from(&after.favorites);
+        } else if before.favorites != after.favorites {
+            self.favorites
+                .retain(|c| !before.favorites.contains(c) || after.favorites.contains(c));
+            for c in after.favorites.iter().rev() {
+                if !before.favorites.contains(c) && !self.favorites.contains(c) {
+                    self.favorites.insert(0, *c);
+                }
+            }
+        }
+        if before.recent != after.recent
+            && let Some(&c) = after.recent.first()
+        {
+            self.recent.retain(|v| *v != c);
+            self.recent.insert(0, c);
+            self.recent.truncate(10);
+        }
+        self.valid().then_some(()).ok_or(Failure::InvalidInput)
+    }
+
+    pub fn update(before: &Self, after: &Self) -> Result<Self, Failure> {
+        let path = Self::path()?;
+        let _guard = Self::lock(&path)?;
+        let mut live = Self::load()?;
+        let original = live.clone();
+        if live == *before {
+            live = after.clone();
+        } else {
+            live.merge(before, after)?;
+        }
+        if live != original {
+            write(&path, &live)?;
+        }
+        Ok(live)
     }
 }
 
@@ -247,6 +344,7 @@ impl Backup {
             || !data.lighting.valid()
             || !data.interface.valid()
             || !data.library.valid()
+            || data.lighting.automation.periods == data.library.periods.is_empty()
         {
             return Err(Failure::InvalidProfile);
         }
@@ -304,6 +402,30 @@ impl ProfileFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_from_quick_and_main_windows_preserve_unrelated_values() {
+        let before = Preferences::default();
+        let mut live = Preferences {
+            language: "ru".into(),
+            favorites: vec![Color::DEFAULT],
+            ..before.clone()
+        };
+        live.palettes
+            .insert("desk".into(), crate::effects::Effect::default().colors);
+        let mut edit = Preferences {
+            width: 949,
+            ..before.clone()
+        };
+        edit.palettes
+            .insert("evening".into(), crate::effects::Effect::default().colors);
+        live.merge(&before, &edit).unwrap();
+        assert_eq!(
+            (live.language.as_str(), live.width, live.palettes.len()),
+            ("ru", 949, 2)
+        );
+        assert_eq!(live.favorites, [Color::DEFAULT]);
+    }
 
     #[test]
     fn rotation_keeps_five_and_excludes_session_state() {
