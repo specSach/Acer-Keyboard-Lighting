@@ -60,6 +60,14 @@ pub mod ffi {
         #[qinvokable]
         fn analyze(self: Pin<&mut Self>, force: bool);
         #[qinvokable]
+        #[cxx_name = "effectFrames"]
+        fn effect_frames(
+            self: &Self,
+            settings: &QString,
+            effect: &QString,
+            colors: &QString,
+        ) -> QString;
+        #[qinvokable]
         #[cxx_name = "chooseMode"]
         fn choose_mode(self: Pin<&mut Self>, mode: &QString);
         #[qinvokable]
@@ -188,6 +196,20 @@ fn encode(prefs: &Preferences) -> QString {
 }
 
 impl ffi::Controller {
+    pub fn effect_frames(&self, settings: &QString, effect: &QString, colors: &QString) -> QString {
+        let preview = || {
+            let s: Settings = serde_json::from_str(&settings.to_string()).ok()?;
+            let effect = serde_json::from_str(&effect.to_string()).ok()?;
+            let wallpaper = serde_json::from_str(&colors.to_string()).ok()?;
+            let p = s.effect_preview(effect, wallpaper)?;
+            Some(serde_json::json!({"frames":p.cycle(),"colors":p.colors}).to_string())
+        };
+        QString::from(
+            preview()
+                .as_deref()
+                .unwrap_or(r#"{"frames":[],"colors":[]}"#),
+        )
+    }
     pub fn diagnose(mut self: Pin<&mut Self>, clear: bool) {
         if *self.busy() || std::env::var_os("OMARCHY_LOOK_SCREENSHOT").is_some() {
             return;

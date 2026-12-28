@@ -77,6 +77,8 @@ fn local_minute() -> u16 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct State {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub effect_paused: bool,
     pub idle: u8,
     pub locked: bool,
     pub sleeping: bool,
@@ -155,6 +157,7 @@ impl Settings {
     pub(crate) fn subscriptions(self) -> impl PartialEq {
         let a = self.automation;
         (
+            self.effect.enabled,
             self.power.enabled,
             a.idle.then_some((a.dim_after, a.off_after)),
             a.lock.then_some(a.display),
@@ -164,7 +167,7 @@ impl Settings {
     }
 
     pub fn monitor(self) -> bool {
-        self.power.enabled || self.automation.watch()
+        self.effect.enabled || self.power.enabled || self.automation.watch()
     }
     pub(super) fn constrained(self, mut brightness: Level) -> Option<Profile> {
         let a = self.automation;
@@ -189,6 +192,8 @@ impl Settings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preset {
+    #[serde(default, skip_serializing_if = "crate::effects::Effect::is_default")]
+    pub effect: crate::effects::Effect,
     pub mode: Mode,
     pub manual: Color,
     pub brightness: Level,
@@ -200,6 +205,7 @@ pub struct Preset {
 impl From<Settings> for Preset {
     fn from(s: Settings) -> Self {
         Self {
+            effect: s.effect,
             mode: s.mode,
             manual: s.manual_color.unwrap_or(s.profile.color),
             brightness: s.profile.brightness,
@@ -256,6 +262,7 @@ pub enum Edit {
     Unpin { key: String },
     Automation { value: Automation },
     Correction { value: Correction },
+    Effect { value: crate::effects::Effect },
 }
 
 pub fn theme(current: Option<&Path>) -> String {
@@ -304,7 +311,7 @@ impl Library {
                 .values()
                 .chain(self.themes.values())
                 .chain(self.fallback.iter())
-                .all(|p| p.power.valid() && p.transition.valid())
+                .all(|p| p.power.valid() && p.transition.valid() && p.effect.valid())
     }
 }
 
@@ -339,6 +346,7 @@ impl Document {
 
     pub(super) fn prepare(&mut self, current: Option<&Path>, mode: Mode) {
         let s = &mut self.lighting;
+        s.state.effect_paused &= s.effect.enabled;
         if !s.automation.idle {
             s.state.idle = 0;
         }
@@ -367,6 +375,7 @@ impl Document {
                 s.automation = value;
             }
             Edit::Correction { value } => s.correction = value,
+            Edit::Effect { value } => s.effect = value,
             Edit::Import { name, preset } => {
                 if lib.profiles.contains_key(&name) {
                     return Err(invalid);
@@ -383,6 +392,7 @@ impl Document {
                 let preset = *lib.profiles.get(&name).ok_or(invalid)?;
                 preset.use_colors(s);
                 s.transition = preset.transition;
+                s.effect = preset.effect;
                 s.power = preset.power;
             }
             Edit::Delete { name } => {

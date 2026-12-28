@@ -21,7 +21,7 @@ ColumnLayout {
         textFormat: Text.PlainText
     }
     Label { text: qsTr("Saved profiles"); font.bold: true }
-    Note { text: qsTr("Save the current mode, manual color, brightness, wallpaper algorithm, transitions and power settings.") }
+    Note { text: qsTr("Save the current mode, manual color, brightness, wallpaper algorithm, transitions, effects and power settings.") }
     RowLayout {
         TextField {
             id: input

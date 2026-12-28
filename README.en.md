@@ -11,10 +11,10 @@ Open **Keyboard Lighting** from the launcher or run `acer-kbd open`.
 
 The hardware helper checks the laptop model, board and ACPI DSDT checksum before sending commands. A different firmware revision may be incompatible. Install matching kernel headers for `acpi_call-dkms` first, e.g. `linux-omarchy-headers` for `linux-omarchy`.
 
-Download the package and `SHA256SUMS` from the same release. For v0.9.0, run these commands from the download directory:
+Download the package and `SHA256SUMS` from the same release. For v0.10.0, run these commands from the download directory:
 
 ```sh
-sha256sum -c SHA256SUMS && sudo pacman -U ./acer-kbd-0.9.0-1-x86_64.pkg.tar.zst
+sha256sum -c SHA256SUMS && sudo pacman -U ./acer-kbd-0.10.0-1-x86_64.pkg.tar.zst
 ```
 
 After installation, run as your desktop user:
@@ -44,7 +44,7 @@ The app follows the desktop theme. System language follows Omarchy, with English
 
 | Key | Action |
 | --- | --- |
-| Alt+1 … Alt+8 | Lighting, Wallpaper, Transitions, Power, Settings, Profiles, Automation, Palette studio |
+| Alt+1 … Alt+9 | Lighting, Wallpaper, Transitions, Power, Settings, Profiles, Automation, Palette studio, Effects |
 | 1 / 2 / 3 | Manual, Theme, Wallpaper |
 | C | Edit color in Manual |
 | Ctrl+Space | Toggle lighting |
@@ -62,6 +62,21 @@ Compare swatches on the keyboard preview, copy a HEX value or save a favorite in
 
 Only the latest thumbnail, file name and colors are kept in memory. Use `×` to clear the preview. The image and path are not added to the lighting profile or wallpaper cache.
 
+## Effects
+
+Open **Effects** (`Alt+9`). Use **On screen** to simulate one cycle. **Start effect** runs it on the keyboard, **Apply** updates it, and **Stop effect** returns to the current static color. All keys share one color at a time.
+
+![Aurora with an adaptive 35-second cycle](docs/images/effects-en.png)
+
+- **Breathing** follows the current color. Set the minimum below the effective brightness to see the pulse.
+- **Gradient** blends 2–10 ordered colors from HEX, favorites or the current studio palette.
+- **Wallpaper** cycles through the wallpaper algorithms' results and follows background changes. It falls back to static lighting when no palette is available.
+- **Rainbow**, **Aurora**, **Sunset**, **Ocean** and **Candle** are built-in sequences.
+
+Cycles last 5–120 seconds. Eco samples at 5 Hz, Adaptive at 5 or 10 Hz depending on cycle length and palette size, Smooth at 20 Hz. Repeated RGB values are skipped. These are software effects: active animation requires recurring ACPI writes. Save a profile after applying the effect to keep it as a preset.
+
+Effects are off by default. They run with the window closed and pause on idle (60 seconds or the configured dim threshold), display power-off, sleep and critical battery. On battery they default to static lighting. Manual Off and brightness limits take priority.
+
 ## Command line
 
 ```sh
@@ -70,6 +85,8 @@ acer-kbd status                       # Firmware power level
 acer-kbd mode wallpaper               # manual, theme, wallpaper
 acer-kbd preview algorithms           # Inspect without changing lighting
 acer-kbd algorithm vibrant            # dominant, vibrant, average, muted, dark-vibrant, complementary
+acer-kbd effect aurora                # breathing, gradient, rainbow, wallpaper, aurora, sunset, ocean, candle
+acer-kbd effect off                   # on resumes the saved effect
 acer-kbd set '#7293ed' 35%
 acer-kbd off                          # on, off, restore
 acer-kbd transition duration 1000
@@ -92,13 +109,13 @@ bin/install
 
 `acer-kbd-sync.path` watches desktop changes even when the window is closed. The lower-priority job waits for a stable selection before applying it. WebP stills use a bounded in-process decoder, with FFmpeg for videos, unsupported images and fallback. Up to 128 palettes and file identities are cached in `$XDG_CACHE_HOME/acer-kbd` (normally `~/.cache/acer-kbd`); no images are stored there.
 
-`acer-kbd-power.service` runs only for enabled power or automation rules. It listens to UPower, logind, Wayland idle notifications and scheduled clock boundaries. In **Follow display** mode the service subscribes to Wayland output power notifications. It fades out when the last display turns off and restores on the first display wake, including before password entry. Without output power support it falls back to **On lock**. For Omarchy locks that do not publish `LockedHint`, the service watches Quickshell lock transition messages and confirms the state through `omarchy-shell lock isLocked`. It does not read keystrokes or poll the desktop. All new rules start disabled.
+`acer-kbd-power.service` runs for enabled effects, power or automation rules. It listens to UPower, logind, Wayland idle notifications and scheduled clock boundaries. In **Follow display** mode the service subscribes to Wayland output power notifications. It fades out when the last display turns off and restores on the first display wake, including before password entry. Without output power support it falls back to **On lock**. For Omarchy locks that do not publish `LockedHint`, the service watches Quickshell lock transition messages and confirms the state through `omarchy-shell lock isLocked`. It does not read keystrokes or poll the desktop. All new rules start disabled.
 
 Build dependencies include `wayland-protocols`, `wayland`, `libwebp`, `libjpeg-turbo`, FFmpeg and the Qt 6 development tools. The studio uses `qt6-imageformats` for WebP. `python3 tests/bench.py target/release/acer-kbd` measures cold/warm previews and 60 seconds of software-rendered idle time in a temporary profile. `ACER_KBD_STRESS=1 bin/test --offline` also exercises 100 section changes, 20 mode switches, 50 editor cycles and a hidden window.
 
 `bin/install` runs `makepkg -fsi` as your regular user to resolve dependencies, build, test and install the package. For development, run `bin/build` followed by `bin/test`.
 
-To remove:
+To remove, first stop any active effect with `acer-kbd effect off`, then run:
 
 ```sh
 systemctl --user disable --now acer-kbd-sync.path

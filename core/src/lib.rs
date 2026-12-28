@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+pub mod effects;
 pub mod options;
 pub mod palette;
 pub mod policy;
@@ -201,6 +202,8 @@ impl Mode {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Settings {
     #[serde(default)]
+    pub effect: effects::Effect,
+    #[serde(default)]
     pub automation: policy::Automation,
     #[serde(default)]
     pub correction: policy::Correction,
@@ -240,6 +243,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: schema_version(),
+            effect: Default::default(),
             automation: Default::default(),
             correction: Default::default(),
             state: Default::default(),
@@ -265,6 +269,7 @@ impl Settings {
     fn valid(self) -> bool {
         self.version == schema_version()
             && self.transition.valid()
+            && self.effect.valid()
             && self.power.valid()
             && self.automation.valid()
             && self.correction.valid()
@@ -580,6 +585,9 @@ fn resolve_output(
         || matches!(action, Action::Session { resume: true, .. }) && settings.enabled
         || (previous.state.sleeping && !settings.state.sleeping && settings.effective().is_some());
     let mut edge = settings.transition;
+    if matches!(action, Action::Session { sleeping: true, .. }) {
+        edge.duration_ms = edge.duration_ms.min(400);
+    }
     let Some(to) = settings.effective() else {
         if let Some(from) = last
             && from != Color::DARK
@@ -624,7 +632,7 @@ fn resolve_output(
         return Ok(Some(Request::Fade {
             from,
             to,
-            transition: settings.transition,
+            transition: edge,
             preview,
         }));
     }
@@ -675,6 +683,7 @@ fn apply_document(
                     | Edit::Import { .. }
                     | Edit::Correction { .. }
                     | Edit::Automation { .. }
+                    | Edit::Effect { .. }
             )
         )
     {
@@ -697,6 +706,7 @@ fn apply_document(
         state.idle = idle;
         state.locked = locked;
         state.sleeping = sleeping;
+        state.effect_paused = document.lighting.effect.enabled && (idle != 0 || locked || sleeping);
     }
     if matches!(action, Action::ChooseColor(_)) && document.lighting.mode != Mode::Manual {
         return Err(Failure::InvalidInput);
@@ -740,8 +750,27 @@ fn apply_document(
         } else {
             action
         };
-    let supply = settings.power.enabled.then(Supply::read).flatten();
+    let supply = (settings.power.enabled || settings.effect.enabled)
+        .then(Supply::read)
+        .flatten();
     let mut request = resolve_output(previous, &mut settings, output_action, supply)?;
+    let mut previous = previous;
+    let mut handoff = None;
+    if previous.effect.enabled || settings.effect.enabled {
+        let next = if previous.subscriptions() == settings.subscriptions() {
+            settings.program(supply)
+        } else {
+            // The replacement service will evaluate fresh Wayland/session state.
+            None
+        };
+        let force = request.is_some() || matches!(action, Action::TestPower | Action::TestWhite);
+        handoff = effects::handoff(&app_dir, next, force)?;
+        if let Some(frame) = handoff.as_ref().and_then(|h| h.frame) {
+            previous.interrupted_rgb = Some(frame);
+            settings.interrupted_rgb = Some(frame);
+            request = resolve_output(previous, &mut settings, output_action, supply)?;
+        }
+    }
     if action == Action::TestPower {
         settings.effective().ok_or(Failure::InvalidInput)?;
         let mut dark = settings;
@@ -775,10 +804,13 @@ fn apply_document(
         }
         let reply = hardware(Request::Set(restore))?;
         result?;
+        if let Some(h) = handoff {
+            h.commit()?;
+        }
         return Ok(Applied {
             monitor_changed: false,
             library: original.library,
-            settings: previous,
+            settings: original.lighting,
             reply: Some(reply),
             save_failed: false,
         });
@@ -788,6 +820,12 @@ fn apply_document(
     document.lighting = settings;
     let save_failed = (document != original || action == Action::Restore)
         && document.commit(&original, &app_dir).is_err();
+    if !save_failed
+        && settings.interrupted_rgb.is_none()
+        && let Some(h) = handoff
+    {
+        h.commit()?;
+    }
     Ok(Applied {
         monitor_changed: previous.subscriptions() != settings.subscriptions(),
         library: document.library,

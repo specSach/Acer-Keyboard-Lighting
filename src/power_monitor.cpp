@@ -163,9 +163,11 @@ struct Idle {
         auto subscribe = ext_idle_notifier_v1_get_version(notifier) >= 2
             ? ext_idle_notifier_v1_get_input_idle_notification : ext_idle_notifier_v1_get_idle_notification;
         dim = subscribe(notifier, first * 1000, seat);
-        off = subscribe(notifier, second * 1000, seat);
         ext_idle_notification_v1_add_listener(dim, &listener, this);
-        ext_idle_notification_v1_add_listener(off, &listener, this);
+        if (second) {
+            off = subscribe(notifier, second * 1000, seat);
+            ext_idle_notification_v1_add_listener(off, &listener, this);
+        }
         return wl_display_flush(display) >= 0;
     }
     ~Idle() {
@@ -202,7 +204,8 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, int start, int
     int level = 0, retries = 0;
     bool resume = false, recovering = false;
     bool lock = lockMode != 0;
-    const bool track = lockMode == 2;
+    const bool track = lockMode >= 2;
+    bool blanked = false;
     QDBusUnixFileDescriptor inhibitor;
     std::unique_ptr<QDBusInterface> manager;
     if (sleep || lock)
@@ -230,7 +233,7 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, int start, int
         running = true;
         recovering = resume;
         resume = false;
-        worker.start([&events, level, locked, sleeping, recovering] {
+        worker.start([&events, level, locked = locked || blanked, sleeping, recovering] {
             emit events.updateFinished(session_update(level, locked, sleeping, recovering));
         });
     };
@@ -251,8 +254,8 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, int start, int
         }
     };
     idle.blanked = [&](bool dark) {
-        if (locked == dark) return;
-        locked = dark;
+        if (blanked == dark) return;
+        blanked = dark;
         if (!dark) level = 0;
         settle.start(40);
     };
@@ -292,7 +295,7 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, int start, int
             query.kill();
     };
     // With DPMS, the display itself is authoritative, even on the lock screen.
-    lock = lock && !(track && idle.manager);
+    lock = lock && !(lockMode == 2 && idle.manager);
     settle.stop();
     if (lock) {
         QObject::connect(&events, &PowerEvents::lockChanged, &app, [&](bool next) {

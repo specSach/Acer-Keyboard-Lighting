@@ -91,6 +91,14 @@ ColumnLayout {
         enabled: page.ui.canEdit
         onPicked: hex => page.controller.chooseColor(hex)
     }
+    AppButton {
+        visible: page.cfg.effect.enabled
+        symbol: "spark"
+        selected: true
+        text: qsTr("Effects") + " · " + qsTr("On")
+        hint: qsTr("Effects") + "  Alt+9"
+        onClicked: page.ui.section = 8
+    }
     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: page.ui.edge }
     Adjuster {
         id: intensity

@@ -1,4 +1,6 @@
-use acer_kbd_core::{Color, Failure, Level, Reply, Request, transition::Transition, wait_bounded};
+use acer_kbd_core::{
+    Color, Failure, Level, Reply, Request, effects::Program, transition::Transition, wait_bounded,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -363,11 +365,133 @@ fn run(request: Request) -> Result<Reply, Failure> {
     })
 }
 
+fn play(
+    program: &Program,
+    mut write: impl FnMut(Color) -> Result<(), Failure>,
+    mut stop: impl FnMut(i32) -> bool,
+) -> Result<Color, Failure> {
+    let frames = program.cycle();
+    let step = program.duration_ms() / frames.len();
+    let start = Instant::now();
+    let mut last = program.base;
+    let mut i = 1;
+    let mut failures = 0;
+    let mut interval = step;
+    let mut earliest = 0;
+    // Blend in from the actual static output. Do not replay late frames or
+    // wake for runs of identical quantized colors (common at low brightness).
+    let sample = |i: usize| {
+        let next = frames[i % frames.len()];
+        if i * step < 600 {
+            acer_kbd_core::transition::Easing::EaseInOut.interpolate(
+                program.base,
+                next,
+                (i * step) as f64 / 600.0,
+            )
+        } else {
+            next
+        }
+    };
+    loop {
+        let limit = i + frames.len();
+        while i < limit && sample(i) == last {
+            i += 1;
+        }
+        if i == limit && frames.iter().all(|c| *c == last) {
+            stop(-1);
+            return Ok(last);
+        }
+        let due = (i * step).max(earliest);
+        let delay = due.saturating_sub(start.elapsed().as_millis() as usize);
+        if stop(delay as i32) {
+            return Ok(last);
+        }
+        let now = start.elapsed().as_millis() as usize;
+        i = i.max(now / step);
+        let next = sample(i);
+        i += 1;
+        if next == last || next == Color::DARK {
+            continue;
+        }
+        match write(next) {
+            Ok(()) => {
+                last = next;
+                failures = 0;
+                let cost = start.elapsed().as_millis() as usize - now;
+                interval = if cost > step / 2 {
+                    (interval * 2).min(500)
+                } else {
+                    interval.saturating_sub(step / 4).max(step)
+                };
+            }
+            Err(error) => {
+                failures += 1;
+                if failures >= 3 {
+                    if !stop(0) {
+                        let _ = write(program.base);
+                    }
+                    return Err(error);
+                }
+                interval = 500;
+            }
+        }
+        earliest = now + interval;
+    }
+}
+
+fn effect(text: &str) -> Result<Color, Failure> {
+    if text.len() > 512 {
+        return Err(Failure::InvalidInput);
+    }
+    let program: Program = serde_json::from_str(text).map_err(|_| Failure::InvalidInput)?;
+    if !program.valid() {
+        return Err(Failure::InvalidInput);
+    }
+    check_machine()?;
+    if cancelled(0) {
+        return Ok(program.base);
+    }
+    {
+        let _keyboard_lock = take_lock(KBD_LOCK, true)?;
+        with_acpi(|| expect_power(&mut evaluate, 2))?;
+    }
+    play(
+        &program,
+        |color| {
+            // A running effect never raises the power level or monopolizes the
+            // shared ACPI lock. EOF on the owner's pipe cancels even during a wait.
+            let _keyboard_lock = take_lock(KBD_LOCK, true)?;
+            with_acpi(|| {
+                if cancelled(0) {
+                    return Err(Failure::ControllerBusy);
+                }
+                set_rgb(&mut evaluate, color.scaled(Level::FULL))
+            })
+        },
+        cancelled,
+    )
+}
+
 fn main() -> ExitCode {
     let args = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().map_err(|_| Failure::InvalidInput))
         .collect::<Result<Vec<_>, _>>();
+    if let Ok(args) = &args
+        && let [cmd, value] = args.as_slice()
+        && cmd == "effect"
+    {
+        return match effect(value) {
+            Ok(frame) => {
+                println!("{frame}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Effect: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match args
         .and_then(|args| Request::parse_helper(&args))
         .and_then(run)
@@ -386,6 +510,97 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effect_skips_duplicates_and_reports_last_confirmed_frame() {
+        let s = acer_kbd_core::Settings::default();
+        let mut p = s.effect_preview(s.effect, vec![]).unwrap();
+        let mut sent = Vec::new();
+        let mut calls = 0;
+        let frame = play(
+            &p,
+            |c| {
+                sent.push(c);
+                Ok(())
+            },
+            |_| {
+                calls += 1;
+                calls == 12
+            },
+        )
+        .unwrap();
+        assert_eq!(frame, *sent.last().unwrap());
+        assert!(sent.windows(2).all(|pair| pair[0] != pair[1]));
+        p.colors = vec![p.base];
+        assert_eq!(
+            play(
+                &p,
+                |_| panic!("duplicate write"),
+                |wait| {
+                    assert_eq!(wait, -1);
+                    true
+                }
+            ),
+            Ok(p.base)
+        );
+    }
+
+    #[test]
+    fn effect_stops_on_repeated_errors_and_restores_static_output() {
+        let s = acer_kbd_core::Settings::default();
+        let p = s.effect_preview(s.effect, vec![]).unwrap();
+        let mut calls = Vec::new();
+        let result = play(
+            &p,
+            |c| {
+                calls.push(c);
+                Err(Failure::FirmwareError)
+            },
+            |_| false,
+        );
+        assert_eq!(result, Err(Failure::FirmwareError));
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[3], p.base);
+    }
+
+    #[test]
+    #[ignore = "30 second real-time scheduler benchmark, no ACPI"]
+    fn effect_scheduler_benchmark() {
+        let s = acer_kbd_core::Settings::default();
+        let p = s
+            .effect_preview(
+                acer_kbd_core::effects::Effect {
+                    pattern: acer_kbd_core::effects::Pattern::Aurora,
+                    seconds: 30,
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .unwrap();
+        let mut frames = 0;
+        let start = Instant::now();
+        let mut last = p.base;
+        let result = play(
+            &p,
+            |c| {
+                assert_ne!(last, c);
+                last = c;
+                frames += 1;
+                Ok(())
+            },
+            |delay| {
+                let remaining = 30_000_i32.saturating_sub(start.elapsed().as_millis() as i32);
+                if remaining <= 0 {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(delay.min(remaining) as u64));
+                start.elapsed() >= Duration::from_secs(30)
+            },
+        )
+        .unwrap();
+        assert_eq!(result, last);
+        assert!((200..=300).contains(&frames));
+        println!("30 s adaptive Aurora: {frames} simulated writes");
+    }
     use acer_kbd_core::{Color, Profile};
 
     #[test]

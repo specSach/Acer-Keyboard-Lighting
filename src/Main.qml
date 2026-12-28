@@ -26,7 +26,7 @@ ApplicationWindow {
     property string studioColor
     readonly property var cfg: JSON.parse(controller.details)
     readonly property var prefs: JSON.parse(controller.preferences)
-    readonly property bool compact: width < 735 || height < 550
+    readonly property bool compact: width < 735 || height < 600
     readonly property bool ready: controller.available && !controller.busy && !selection.running
     readonly property string selectedMode: selection.mode || selection.applyingMode || controller.mode
     readonly property string selectedAlgorithm: selection.algorithm || selection.applyingAlgorithm || cfg.algorithm
@@ -41,8 +41,9 @@ ApplicationWindow {
     readonly property color accentInk: 0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b > 0.55 ? "#11131a" : "white"
     readonly property var names: [qsTr("Dominant"), qsTr("Vibrant"), qsTr("Average"), qsTr("Muted"), qsTr("Dark vibrant"), qsTr("Complementary")]
     readonly property var algorithms: ["dominant", "vibrant", "average", "muted", "dark-vibrant", "complementary"]
-    readonly property var titles: [qsTr("Lighting"), qsTr("Wallpaper"), qsTr("Transitions"), qsTr("Power"), qsTr("Settings"), qsTr("Profiles"), qsTr("Automation"), qsTr("Palette studio")]
-    readonly property var symbols: ["sun", "image", "wave", "battery", "settings", "profiles", "clock", "palette"]
+    readonly property var titles: [qsTr("Lighting"), qsTr("Wallpaper"), qsTr("Transitions"), qsTr("Power"), qsTr("Settings"), qsTr("Profiles"), qsTr("Automation"), qsTr("Palette studio"), qsTr("Effects")]
+    readonly property var symbols: ["sun", "image", "wave", "battery", "settings", "profiles", "clock", "palette", "spark"]
+    property var effectDraft: null
     property int section: 0
     property string message
     property string operation
@@ -69,10 +70,10 @@ ApplicationWindow {
     onSectionChanged: {
         viewport.contentY = 0;
         // Keep keyboard masks through a burst of navigation.
-        const keyboardPages = (1 << 0) | (1 << 2) | (1 << 7);
+        const keyboardPages = (1 << 0) | (1 << 2) | (1 << 7) | (1 << 8);
         releasePages.retained = (releasePages.retained & keyboardPages) | (1 << section);
         releasePages.restart();
-        if (section === 1 && staleWallpaper) requestPreview();
+        if (staleWallpaper) requestPreview();
         if (prefs.animations && active) reveal.restart();
     }
     onActiveFocusItemChanged: {
@@ -190,7 +191,7 @@ ApplicationWindow {
     Timer { id: clearMessage; interval: 3800; onTriggered: win.message = "" }
     Controller {
         id: controller
-        powerDetails: win.section === 3
+        powerDetails: win.section === 3 || win.section === 8
         onPowerDetailsChanged: if (powerDetails) reload()
         onBusyChanged: if (!busy) Qt.callLater(() => {
             if (!controller.busy) {
@@ -199,7 +200,10 @@ ApplicationWindow {
             }
         })
         onNoticeChanged: {
-            if (notice === "loaded") win.notify(qsTr("Settings applied"));
+            if (notice === "loaded") {
+                win.effectDraft = null;
+                win.notify(qsTr("Settings applied"));
+            }
             if (notice === "edit-error") win.notify(qsTr("Check the values, name or current wallpaper."));
             if (notice === "profile-error") win.notify(qsTr("Check the profile name, values and limit of 32 profiles. Existing names cannot be overwritten."));
             if (notice === "exported") win.notify(qsTr("Settings exported"));
@@ -208,7 +212,8 @@ ApplicationWindow {
         }
     }
     function requestPreview() {
-        if (visible && visibility !== Window.Minimized && section === 1 && staleWallpaper) {
+        const needsColors = section === 1 || (section === 8 && (effectDraft || cfg.effect).pattern === "wallpaper");
+        if (visible && visibility !== Window.Minimized && needsColors && staleWallpaper) {
             staleWallpaper = false;
             controller.analyze(false);
         }
@@ -257,6 +262,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+6"; enabled: !win.dialogOpen; onActivated: win.section = 5 }
     Shortcut { sequence: "Alt+7"; enabled: !win.dialogOpen; onActivated: win.section = 6 }
     Shortcut { sequence: "Alt+8"; enabled: !win.dialogOpen; onActivated: win.section = 7 }
+    Shortcut { sequence: "Alt+9"; enabled: !win.dialogOpen; onActivated: win.section = 8 }
     Shortcut { sequence: "1"; enabled: win.keys && controller.available; onActivated: win.chooseMode("manual") }
     Shortcut { sequence: "2"; enabled: win.keys && controller.available; onActivated: win.chooseMode("theme") }
     Shortcut { sequence: "3"; enabled: win.keys && controller.available; onActivated: win.chooseMode("wallpaper") }
@@ -297,7 +303,7 @@ ApplicationWindow {
                     required property int index
                     required property string modelData
                     Label { text: parent.modelData; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                    Label { color: win.accent; text: ["1 / 2 / 3", "Alt + 1…8", "Ctrl + Space", "C", "Tab", "← / →", "?", "Q"][parent.index] }
+                    Label { color: win.accent; text: ["1 / 2 / 3", "Alt + 1…9", "Ctrl + Space", "C", "Tab", "← / →", "?", "Q"][parent.index] }
                 }
             }
             AppButton { text: qsTr("Close"); Layout.alignment: Qt.AlignRight; onClicked: help.close() }
@@ -342,6 +348,7 @@ ApplicationWindow {
         quiet: true
         alignStart: !win.compact
         Layout.fillWidth: true
+        Layout.preferredWidth: win.compact ? 30 : 179
         Layout.preferredHeight: win.compact ? 38 : 44
         onClicked: win.section = index
     }
@@ -369,6 +376,7 @@ ApplicationWindow {
                 Navigation { index: 5 }
                 Navigation { index: 6 }
                 Navigation { index: 7 }
+                Navigation { index: 8 }
                 Item { Layout.fillHeight: true }
                 Navigation { index: 4 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.edge }
@@ -446,7 +454,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             visible: index === win.section
                             active: (releasePages.retained & (1 << index)) !== 0
-                            sourceComponent: [lighting, wallpaper, curvesPage, power, settings, profiles, automation, studioPage][index]
+                            sourceComponent: [lighting, wallpaper, curvesPage, power, settings, profiles, automation, studioPage, effectsPage][index]
                         }
                     }
                     Component { id: lighting; LightingPage { ui: win } }
@@ -457,6 +465,7 @@ ApplicationWindow {
                     Component { id: profiles; ProfilesPage { ui: win } }
                     Component { id: automation; AutomationPage { ui: win } }
                     Component { id: studioPage; StudioPage { ui: win } }
+                    Component { id: effectsPage; EffectsPage { ui: win } }
                 }
             }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.edge }

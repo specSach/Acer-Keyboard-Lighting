@@ -41,7 +41,7 @@ fn parse_command(args: &[&str]) -> Result<Cli, Failure> {
         })),
         ["preview", "algorithms"] => Ok(Cli::Algorithms),
         ["transition", "preview"] => Ok(Cli::Action(Action::Preview)),
-        ["algorithm" | "transition" | "power", ..] => {
+        ["algorithm" | "transition" | "power" | "effect", ..] => {
             Ok(Cli::Action(Action::Configure(Change::parse(args)?)))
         }
         ["mode", mode] => Ok(Cli::Action(Action::ChooseMode(Mode::parse(mode)?))),
@@ -74,13 +74,18 @@ fn session_info(settings: Settings) -> Value {
 }
 
 fn info(settings: Settings, library: &policy::Library, power_details: bool) -> Value {
-    let supply = (settings.power.enabled || power_details)
+    let supply = (settings.power.enabled || settings.effect.enabled || power_details)
         .then(Supply::read)
         .flatten();
     let mut value = json!(settings);
     value["effective_brightness"] = json!(settings.effective().map_or(0, |p| p.brightness.get()));
     value["algorithm"] = json!(settings.wallpaper.algorithm);
     value["power_source"] = json!(supply.map(|s| if s.ac { "ac" } else { "battery" }));
+    value["effect_supply"] = json!(
+        settings
+            .effect
+            .allowed(supply, settings.power.critical.threshold)
+    );
     value["battery_percent"] = json!(supply.map(|s| s.percent));
     let current = palette::current_dir();
     value["theme"] = json!(policy::theme(current.as_deref()));
@@ -173,6 +178,7 @@ fn main() -> ExitCode {
 open | info | status | on | off | restore | set '#RRGGBB' N% | sync
 mode [manual|theme|wallpaper] | preview manual|theme|wallpaper|algorithms
 algorithm dominant|vibrant|average|muted|dark-vibrant|complementary
+effect on|off|breathing|gradient|rainbow|wallpaper|aurora|sunset|ocean|candle
 transition on|off|reset|preview | transition duration 300..3000
 transition easing linear|ease-in-out|ease-out
 transition in|out|shared on|off | transition in-ms|out-ms 300..3000
@@ -218,20 +224,34 @@ power low|critical on|off | power low THRESHOLD% N% | power critical THRESHOLD% 
                     return Ok(ExitCode::SUCCESS);
                 }
                 let a = s.automation;
+                let effects = s.effect.enabled;
+                if effects {
+                    acer_kbd_core::effects::listen()?;
+                }
                 return Ok(ExitCode::from(controller::ffi::run_power_monitor(
-                    if a.idle { i32::from(a.dim_after) } else { 0 },
-                    i32::from(a.off_after),
-                    if !a.lock {
+                    if a.idle {
+                        i32::from(a.dim_after)
+                    } else if effects {
+                        60
+                    } else {
+                        0
+                    },
+                    if a.idle { i32::from(a.off_after) } else { 0 },
+                    if effects && a.lock && !a.display {
+                        3
+                    } else if effects {
+                        2
+                    } else if !a.lock {
                         0
                     } else if a.display {
                         2
                     } else {
                         1
                     },
-                    a.sleep,
+                    a.sleep || effects,
                     if a.night { i32::from(a.start) } else { -1 },
                     i32::from(a.end),
-                    s.power.enabled,
+                    s.power.enabled || effects,
                 ) as u8));
             }
             Cli::Preview(mode) => json!(Settings::read()?.preview(mode)),

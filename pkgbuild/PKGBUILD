@@ -1,5 +1,5 @@
 pkgname=acer-kbd
-pkgver=0.9.0
+pkgver=0.10.0
 pkgrel=1
 pkgdesc='Keyboard backlight controls for the Acer Aspire A715-59G'
 url='https://github.com/specSach/Acer-Keyboard-Lighting'

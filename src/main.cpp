@@ -19,7 +19,7 @@ int run_window(int (*test)(QQuickWindow *)) {
     QGuiApplication app(argc, argv);
     app.setOrganizationName("AcerKbd");
     app.setApplicationName("acer-kbd");
-    app.setApplicationVersion("0.9.0");
+    app.setApplicationVersion("0.10.0");
     app.setDesktopFileName("acer-kbd");
     app.setWindowIcon(QIcon::fromTheme("acer-kbd"));
     QQuickStyle::setStyle("Material");

@@ -12,6 +12,7 @@
         <file>SettingsPage.qml</file>
         <file>WallpaperPage.qml</file>
         <file>StudioPage.qml</file>
+        <file>EffectsPage.qml</file>
         <file>TransitionsPage.qml</file>
         <file>PowerPage.qml</file>
         <file>ProfilesPage.qml</file>

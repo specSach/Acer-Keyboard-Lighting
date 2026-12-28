@@ -151,6 +151,16 @@ int exercise(QQuickWindow *window) {
     CHECK(load(invalid.fileName()));
     CHECK(studio->property("error") == "empty");
     CHECK(studio->property("colors").toStringList().isEmpty());
+    CHECK(section(8));
+    const auto staticProfile = backend->property("details");
+    busy.clear();
+    CHECK(click("pattern-aurora"));
+    CHECK(click("previewEffect"));
+    QTest::qWait(220);
+    CHECK(click("pattern-gradient"));
+    CHECK(click("pattern-rainbow"));
+    CHECK(click("pattern-breathing"));
+    CHECK(backend->property("details") == staticProfile && busy.isEmpty());
     CHECK(section(4));
     CHECK(click("resetAll"));
     CHECK(window->property("dialogOpen").toBool());
@@ -158,7 +168,7 @@ int exercise(QQuickWindow *window) {
     QTest::qWait(250);
     CHECK(backend->property("preferences").toString().contains("#abc123"));
     window->resize(395, 470);
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 9; ++i)
         CHECK(section(i));
     CHECK(window->property("compact").toBool());
     if (qEnvironmentVariableIsSet("ACER_KBD_STRESS")) {
@@ -174,7 +184,7 @@ int exercise(QQuickWindow *window) {
         window->resize(852,688);
         stats("navigation",0);
         for (int i=0;i<(extended ? 500 : 100);++i) {
-            CHECK(section(i%8));
+            CHECK(section(i%9));
             if ((i+1)%25==0) stats("navigation",i+1);
         }
         CHECK(section(0));

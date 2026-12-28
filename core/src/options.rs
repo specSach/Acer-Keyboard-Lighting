@@ -7,6 +7,8 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
+    Effect(bool),
+    Pattern(crate::effects::Pattern),
     Algorithm(Algorithm),
     Smooth(bool),
     FadeIn(bool),
@@ -39,6 +41,11 @@ impl Change {
     pub fn parse(args: &[&str]) -> Result<Self, Failure> {
         let percent = |s: &str| Level::parse(s.strip_suffix('%').unwrap_or(s));
         match args {
+            ["effect", s @ ("on" | "off")] => Ok(Self::Effect(toggle(s)?)),
+            ["effect", name] => Ok(Self::Pattern(
+                serde_json::from_value(serde_json::Value::String((*name).into()))
+                    .map_err(|_| Failure::InvalidInput)?,
+            )),
             ["algorithm", name] => Ok(Self::Algorithm(Algorithm::parse(name)?)),
             ["transition", "in", s] => Ok(Self::FadeIn(toggle(s)?)),
             ["transition", "out", s] => Ok(Self::FadeOut(toggle(s)?)),
@@ -78,6 +85,11 @@ impl Change {
 
     pub fn update(self, s: &mut Settings) {
         match self {
+            Self::Effect(enabled) => s.effect.enabled = enabled,
+            Self::Pattern(pattern) => {
+                s.effect.pattern = pattern;
+                s.effect.enabled = true;
+            }
             Self::Algorithm(a) => s.wallpaper.algorithm = a,
             Self::FadeIn(v) => s.transition.fade_in = v,
             Self::FadeOut(v) => s.transition.fade_out = v,
