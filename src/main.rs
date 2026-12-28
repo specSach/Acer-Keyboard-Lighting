@@ -1,4 +1,5 @@
 mod controller;
+mod studio;
 use acer_kbd_core::policy::{self, Document, Edit};
 use acer_kbd_core::{Applied, options::Change, power::Supply};
 use serde_json::{Value, json};

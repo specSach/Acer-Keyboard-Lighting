@@ -22,6 +22,8 @@ ApplicationWindow {
     Material.accent: appTheme.accent
     Material.roundedScale: appTheme.radius
     readonly property alias backend: controller
+    readonly property var studio: paletteStudio
+    property string studioColor
     readonly property var cfg: JSON.parse(controller.details)
     readonly property var prefs: JSON.parse(controller.preferences)
     readonly property bool compact: width < 735 || height < 550
@@ -39,8 +41,8 @@ ApplicationWindow {
     readonly property color accentInk: 0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b > 0.55 ? "#11131a" : "white"
     readonly property var names: [qsTr("Dominant"), qsTr("Vibrant"), qsTr("Average"), qsTr("Muted"), qsTr("Dark vibrant"), qsTr("Complementary")]
     readonly property var algorithms: ["dominant", "vibrant", "average", "muted", "dark-vibrant", "complementary"]
-    readonly property var titles: [qsTr("Lighting"), qsTr("Wallpaper"), qsTr("Transitions"), qsTr("Power"), qsTr("Settings"), qsTr("Profiles"), qsTr("Automation")]
-    readonly property var symbols: ["sun", "image", "wave", "battery", "settings", "profiles", "clock"]
+    readonly property var titles: [qsTr("Lighting"), qsTr("Wallpaper"), qsTr("Transitions"), qsTr("Power"), qsTr("Settings"), qsTr("Profiles"), qsTr("Automation"), qsTr("Palette studio")]
+    readonly property var symbols: ["sun", "image", "wave", "battery", "settings", "profiles", "clock", "palette"]
     property int section: 0
     property string message
     property string operation
@@ -66,8 +68,9 @@ ApplicationWindow {
     onPrefsChanged: if (prefs && prefs.language) appLocale.select(prefs.language)
     onSectionChanged: {
         viewport.contentY = 0;
-        // Only the two pages with a keyboard mask are expensive to rebuild.
-        releasePages.retained = (releasePages.retained & 5) | (1 << section);
+        // Keep keyboard masks through a burst of navigation.
+        const keyboardPages = (1 << 0) | (1 << 2) | (1 << 7);
+        releasePages.retained = (releasePages.retained & keyboardPages) | (1 << section);
         releasePages.restart();
         if (section === 1 && staleWallpaper) requestPreview();
         if (prefs.animations && active) reveal.restart();
@@ -228,10 +231,16 @@ ApplicationWindow {
         }
     }
     Connections {
+        target: paletteStudio
+        function onChanged() { win.studioColor = paletteStudio.colors[0] || ""; }
+    }
+    Connections {
         target: filePicker
         function onFailed() { win.notify(qsTr("Could not open the system file chooser.")); }
         function onSelected(save, file) {
-            if (controller.busy) {
+            if (win.fileAction === "studio") {
+                paletteStudio.load(file);
+            } else if (controller.busy) {
                 win.notify(qsTr("The controller is busy. Try again."));
             } else if (save) controller.transfer(win.fileAction, file);
             else {
@@ -247,6 +256,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+5"; enabled: !win.dialogOpen; onActivated: win.section = 4 }
     Shortcut { sequence: "Alt+6"; enabled: !win.dialogOpen; onActivated: win.section = 5 }
     Shortcut { sequence: "Alt+7"; enabled: !win.dialogOpen; onActivated: win.section = 6 }
+    Shortcut { sequence: "Alt+8"; enabled: !win.dialogOpen; onActivated: win.section = 7 }
     Shortcut { sequence: "1"; enabled: win.keys && controller.available; onActivated: win.chooseMode("manual") }
     Shortcut { sequence: "2"; enabled: win.keys && controller.available; onActivated: win.chooseMode("theme") }
     Shortcut { sequence: "3"; enabled: win.keys && controller.available; onActivated: win.chooseMode("wallpaper") }
@@ -287,7 +297,7 @@ ApplicationWindow {
                     required property int index
                     required property string modelData
                     Label { text: parent.modelData; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                    Label { color: win.accent; text: ["1 / 2 / 3", "Alt + 1…7", "Ctrl + Space", "C", "Tab", "← / →", "?", "Q"][parent.index] }
+                    Label { color: win.accent; text: ["1 / 2 / 3", "Alt + 1…8", "Ctrl + Space", "C", "Tab", "← / →", "?", "Q"][parent.index] }
                 }
             }
             AppButton { text: qsTr("Close"); Layout.alignment: Qt.AlignRight; onClicked: help.close() }
@@ -358,6 +368,7 @@ ApplicationWindow {
                 Repeater { model: 4; Navigation {} }
                 Navigation { index: 5 }
                 Navigation { index: 6 }
+                Navigation { index: 7 }
                 Item { Layout.fillHeight: true }
                 Navigation { index: 4 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.edge }
@@ -402,7 +413,7 @@ ApplicationWindow {
             RowLayout {
                 visible: win.compact
                 spacing: 2
-                Repeater { model: 7; Navigation {} }
+                Repeater { model: win.titles.length; Navigation {} }
                 AppButton { symbol: "help"; quiet: true; hint: qsTr("Keyboard shortcuts"); onClicked: help.open() }
             }
             Flickable {
@@ -429,13 +440,13 @@ ApplicationWindow {
                         onTriggered: retained = 1 << win.section
                     }
                     Repeater {
-                        model: 7
+                        model: win.titles.length
                         Loader {
                             required property int index
                             Layout.fillWidth: true
                             visible: index === win.section
                             active: (releasePages.retained & (1 << index)) !== 0
-                            sourceComponent: [lighting, wallpaper, curvesPage, power, settings, profiles, automation][index]
+                            sourceComponent: [lighting, wallpaper, curvesPage, power, settings, profiles, automation, studioPage][index]
                         }
                     }
                     Component { id: lighting; LightingPage { ui: win } }
@@ -445,6 +456,7 @@ ApplicationWindow {
                     Component { id: settings; SettingsPage { ui: win } }
                     Component { id: profiles; ProfilesPage { ui: win } }
                     Component { id: automation; AutomationPage { ui: win } }
+                    Component { id: studioPage; StudioPage { ui: win } }
                 }
             }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.edge }

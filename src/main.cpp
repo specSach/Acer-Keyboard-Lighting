@@ -2,6 +2,7 @@
 #include "theme.h"
 #include "power_monitor.h"
 #include "portal.h"
+#include "studio.h"
 
 #include <QGuiApplication>
 #include <QIcon>
@@ -18,7 +19,7 @@ int run_window(int (*test)(QQuickWindow *)) {
     QGuiApplication app(argc, argv);
     app.setOrganizationName("AcerKbd");
     app.setApplicationName("acer-kbd");
-    app.setApplicationVersion("0.8.2");
+    app.setApplicationVersion("0.9.0");
     app.setDesktopFileName("acer-kbd");
     app.setWindowIcon(QIcon::fromTheme("acer-kbd"));
     QQuickStyle::setStyle("Material");
@@ -33,6 +34,9 @@ int run_window(int (*test)(QQuickWindow *)) {
     });
     Portal portal;
     QQmlApplicationEngine engine;
+    auto *studio = new PaletteStudio;
+    engine.addImageProvider("studio", studio);
+    engine.rootContext()->setContextProperty("paletteStudio", studio);
     QObject::connect(&locale, &Locale::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("appLocale", &locale);
     engine.rootContext()->setContextProperty("appTheme", &theme);
@@ -49,6 +53,9 @@ int run_window(int (*test)(QQuickWindow *)) {
     // Omarchy's offscreen app inspection protocol.
     const auto shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
     if (!shot.isEmpty()) {
+        const auto image = qEnvironmentVariable("OMARCHY_LOOK_STUDIO_IMAGE");
+        if (!image.isEmpty())
+            studio->load(image);
         const auto size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
         if (size.size() == 2)
             window->resize(size[0].toInt(), size[1].toInt());

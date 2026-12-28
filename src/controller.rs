@@ -17,6 +17,7 @@ pub mod ffi {
     }
 
     extern "Rust" {
+        fn studio_colors(rgba: &[u8]) -> Vec<u32>;
         fn session_update(idle: u8, locked: bool, sleeping: bool, resume: bool) -> bool;
         fn interrupt_update();
     }
@@ -75,6 +76,7 @@ pub mod ffi {
     impl cxx_qt::Threading for Controller {}
 }
 
+use crate::studio::studio_colors;
 use acer_kbd_core::preferences::{Backup, Preferences, ProfileFile};
 use acer_kbd_core::{Action, Applied, Color, Failure, Level, Mode, Settings};
 use cxx_qt::{CxxQtType, Threading};

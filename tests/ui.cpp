@@ -96,6 +96,61 @@ int exercise(QQuickWindow *window) {
     CHECK(!window->property("dialogOpen").toBool());
     CHECK(QMetaObject::invokeMethod(backend,"chooseColor",Q_ARG(QString,QString("#abcdef"))));
     CHECK(backend->property("mode") == "wallpaper" && !backend->property("busy").toBool());
+    CHECK(section(7));
+    auto *studio = window->property("studio").value<QObject *>();
+    CHECK(studio);
+    auto load = [&](const QString &file) {
+        return QMetaObject::invokeMethod(studio, "load", Q_ARG(QString, file)) &&
+               QTest::qWaitFor([&] { return !studio->property("loading").toBool(); });
+    };
+    const auto wallpaper = backend->property("details");
+    const auto samples = backend->property("samples");
+    busy.clear();
+    QImage photo(600, 300, QImage::Format_ARGB32);
+    photo.fill(QColor("#2458cf"));
+    for (int y = 0; y < photo.height(); ++y)
+        for (int x = 0; x < 200; ++x)
+            photo.setPixelColor(x, y, QColor("#ff7700"));
+    for (const auto *extension : {"jpg", "webp", "png"}) {
+        const auto file = qEnvironmentVariable("HOME") + "/test image." + extension;
+        CHECK(photo.save(file));
+        CHECK(load(file));
+        CHECK(studio->property("colors").toStringList().size() >= 2);
+        CHECK(QFile::remove(file));
+    }
+    CHECK(window->property("studioColor") == "#2458cf");
+    CHECK(click("studioSwatch1"));
+    CHECK(window->property("studioColor") == "#ff7700");
+    CHECK(click("studioFavorite"));
+    CHECK(backend->property("preferences").toString().contains("#ff7700"));
+    CHECK(!click("studioApply"));
+    CHECK(backend->property("details") == wallpaper && backend->property("samples") == samples);
+    CHECK(busy.isEmpty());
+    QTest::keyClick(window, Qt::Key_1);
+    CHECK(QTest::qWaitFor([&] { return window->property("canEdit").toBool(); }));
+    CHECK(click("studioApply"));
+    CHECK(QTest::qWaitFor([&] { return !backend->property("busy").toBool(); }));
+    CHECK(backend->property("preferences").toString().count("#ff7700") == 2);
+    CHECK(click("clearStudio"));
+    CHECK(studio->property("source").toString().isEmpty());
+    CHECK(window->property("studioColor").toString().isEmpty());
+    CHECK(load(qEnvironmentVariable("HOME") + "/test image.png"));
+    CHECK(studio->property("error") == "read");
+    CHECK(!click("studioApply"));
+    QFile invalid(qEnvironmentVariable("HOME") + "/invalid.png");
+    CHECK(invalid.open(QIODevice::WriteOnly));
+    CHECK(invalid.write("invalid") == 7);
+    invalid.close();
+    CHECK(load(invalid.fileName()));
+    CHECK(studio->property("error") == "read");
+    CHECK(invalid.resize(32 * 1024 * 1024 + 1));
+    CHECK(load(invalid.fileName()));
+    CHECK(studio->property("error") == "size");
+    photo.fill(Qt::transparent);
+    CHECK(photo.save(invalid.fileName()));
+    CHECK(load(invalid.fileName()));
+    CHECK(studio->property("error") == "empty");
+    CHECK(studio->property("colors").toStringList().isEmpty());
     CHECK(section(4));
     CHECK(click("resetAll"));
     CHECK(window->property("dialogOpen").toBool());
@@ -103,7 +158,7 @@ int exercise(QQuickWindow *window) {
     QTest::qWait(250);
     CHECK(backend->property("preferences").toString().contains("#abc123"));
     window->resize(395, 470);
-    for (int i = 0; i < 7; ++i)
+    for (int i = 0; i < 8; ++i)
         CHECK(section(i));
     CHECK(window->property("compact").toBool());
     if (qEnvironmentVariableIsSet("ACER_KBD_STRESS")) {
@@ -119,7 +174,7 @@ int exercise(QQuickWindow *window) {
         window->resize(852,688);
         stats("navigation",0);
         for (int i=0;i<(extended ? 500 : 100);++i) {
-            CHECK(section(i%7));
+            CHECK(section(i%8));
             if ((i+1)%25==0) stats("navigation",i+1);
         }
         CHECK(section(0));

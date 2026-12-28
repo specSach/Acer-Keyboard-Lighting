@@ -11,6 +11,7 @@
         <file>LightingPage.qml</file>
         <file>SettingsPage.qml</file>
         <file>WallpaperPage.qml</file>
+        <file>StudioPage.qml</file>
         <file>TransitionsPage.qml</file>
         <file>PowerPage.qml</file>
         <file>ProfilesPage.qml</file>

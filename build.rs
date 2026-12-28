@@ -31,6 +31,8 @@ fn main() {
         .file("src/controller.rs")
         .cpp_files([
             "src/main.cpp",
+            "src/studio.cpp",
+            "src/studio.h",
             "src/theme.cpp",
             "src/theme.h",
             "src/portal.cpp",
@@ -40,6 +42,7 @@ fn main() {
         ])
         .qrc("src/resources.qrc")
         .qt_module("Gui")
+        .qt_module("Concurrent")
         .qt_module("DBus")
         .qt_module("Network")
         .qt_module("Quick")

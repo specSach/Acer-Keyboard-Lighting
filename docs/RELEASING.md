@@ -36,7 +36,7 @@ git diff --check
 
 ```sh
 set -e
-version=0.8.3
+version=0.9.1
 out=$(mktemp -d /var/tmp/acer-kbd-release.XXXXXXXX)
 git archive HEAD | tar -x -C "$out"
 (

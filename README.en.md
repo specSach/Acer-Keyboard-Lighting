@@ -11,10 +11,10 @@ Open **Keyboard Lighting** from the launcher or run `acer-kbd open`.
 
 The hardware helper checks the laptop model, board and ACPI DSDT checksum before sending commands. A different firmware revision may be incompatible. Install matching kernel headers for `acpi_call-dkms` first, e.g. `linux-omarchy-headers` for `linux-omarchy`.
 
-Download the package and `SHA256SUMS` from the same release. For v0.8.2, run these commands from the download directory:
+Download the package and `SHA256SUMS` from the same release. For v0.9.0, run these commands from the download directory:
 
 ```sh
-sha256sum -c SHA256SUMS && sudo pacman -U ./acer-kbd-0.8.2-1-x86_64.pkg.tar.zst
+sha256sum -c SHA256SUMS && sudo pacman -U ./acer-kbd-0.9.0-1-x86_64.pkg.tar.zst
 ```
 
 After installation, run as your desktop user:
@@ -44,13 +44,23 @@ The app follows the desktop theme. System language follows Omarchy, with English
 
 | Key | Action |
 | --- | --- |
-| Alt+1 … Alt+7 | Lighting, Wallpaper, Transitions, Power, Settings, Profiles, Automation |
+| Alt+1 … Alt+8 | Lighting, Wallpaper, Transitions, Power, Settings, Profiles, Automation, Palette studio |
 | 1 / 2 / 3 | Manual, Theme, Wallpaper |
 | C | Edit color in Manual |
 | Ctrl+Space | Toggle lighting |
 | Tab / arrows | Move between controls / adjust a slider |
 | Esc | Dismiss dialog |
 | ? / Q | Show shortcuts / quit |
+
+## Palette studio
+
+![Image, six swatches and keyboard preview](docs/images/studio-en.png)
+
+Press `Alt+8` and choose **Open image**. Select a local PNG, JPEG or WebP (up to 32 MiB, 24 megapixels and 16,384 pixels per side). The studio suggests up to six distinct shades, skipping transparent and nearly black pixels.
+
+Compare swatches on the keyboard preview, copy a HEX value or save a favorite in any mode. Selecting a swatch does not change the LEDs or the desktop wallpaper. **Apply** is available only in Manual. If necessary, press `1` first to restore the previous manual color, then apply your selection.
+
+Only the latest thumbnail, file name and colors are kept in memory. Use `×` to clear the preview. The image and path are not added to the lighting profile or wallpaper cache.
 
 ## Command line
 
@@ -84,7 +94,7 @@ bin/install
 
 `acer-kbd-power.service` runs only for enabled power or automation rules. It listens to UPower, logind, Wayland idle notifications and scheduled clock boundaries. In **Follow display** mode the service subscribes to Wayland output power notifications. It fades out when the last display turns off and restores on the first display wake, including before password entry. Without output power support it falls back to **On lock**. For Omarchy locks that do not publish `LockedHint`, the service watches Quickshell lock transition messages and confirms the state through `omarchy-shell lock isLocked`. It does not read keystrokes or poll the desktop. All new rules start disabled.
 
-Build dependencies include `wayland-protocols`, `wayland`, `libwebp`, `libjpeg-turbo`, FFmpeg and the Qt 6 development tools. `python3 tests/bench.py target/release/acer-kbd` measures cold/warm previews and 60 seconds of software-rendered idle time in a temporary profile. `ACER_KBD_STRESS=1 bin/test --offline` also exercises 100 section changes, 20 mode switches, 50 editor cycles and a hidden window.
+Build dependencies include `wayland-protocols`, `wayland`, `libwebp`, `libjpeg-turbo`, FFmpeg and the Qt 6 development tools. The studio uses `qt6-imageformats` for WebP. `python3 tests/bench.py target/release/acer-kbd` measures cold/warm previews and 60 seconds of software-rendered idle time in a temporary profile. `ACER_KBD_STRESS=1 bin/test --offline` also exercises 100 section changes, 20 mode switches, 50 editor cycles and a hidden window.
 
 `bin/install` runs `makepkg -fsi` as your regular user to resolve dependencies, build, test and install the package. For development, run `bin/build` followed by `bin/test`.
 
