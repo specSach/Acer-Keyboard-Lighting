@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
+        <file alias="acer-kbd.svg">../pkgbuild/acer-kbd.svg</file>
         <file>Main.qml</file>
         <file>AppButton.qml</file>
         <file>Adjuster.qml</file>

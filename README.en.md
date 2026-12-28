@@ -1,3 +1,5 @@
+<img src="docs/images/icon.png" width="80" alt="">
+
 # Acer Keyboard Lighting
 
 [Русский](README.md) · **English** · [Releases](https://github.com/specSach/Acer-Keyboard-Lighting/releases/latest)
@@ -5,16 +7,18 @@
 Single-zone RGB backlight control for the Acer Aspire A715-59G (RTH, BIOS V1.16) on Omarchy.
 Open **Keyboard Lighting** from the launcher or run `acer-kbd open`.
 
-![Wallpaper mode and brightness controls](docs/images/lighting-en.png)
+This branch contains [1.0.0-rc.1](https://github.com/specSach/Acer-Keyboard-Lighting/releases/tag/v1.0.0-rc.1), a **release candidate**. [0.10.0](https://github.com/specSach/Acer-Keyboard-Lighting/releases/tag/v0.10.0) is the latest regular release.
+
+![Manual color and brightness controls](docs/images/lighting-en.png)
 
 ## Install or update on Arch Linux (x86_64)
 
 The hardware helper checks the laptop model, board and ACPI DSDT checksum before sending commands. A different firmware revision may be incompatible. Install matching kernel headers for `acpi_call-dkms` first, e.g. `linux-omarchy-headers` for `linux-omarchy`.
 
-Download the package and `SHA256SUMS` from the same release. For v0.10.0, run these commands from the download directory:
+Export settings in your old version for rollback, stop active effects and close the window. Download the package and `SHA256SUMS` from the same release. For v1.0.0-rc.1, run this from the download directory:
 
 ```sh
-sha256sum -c SHA256SUMS && sudo pacman -U ./acer-kbd-0.10.0-1-x86_64.pkg.tar.zst
+sha256sum -c SHA256SUMS && sudo pacman -U ./acer-kbd-1.0.0rc1-1-x86_64.pkg.tar.zst
 ```
 
 After installation, run as your desktop user:
@@ -30,6 +34,14 @@ acer-kbd open
 Updates preserve your profiles. Use **Settings** to export a backup or check the controller connection. If the firmware reports power but the keyboard stays dark, try **Restore lighting**.
 
 ## Controls
+
+Run `acer-kbd quick` for compact controls. `Ctrl+Z` undoes a lighting edit unless another window has superseded it. The editor supports approximate white temperatures (2000–9000 K). Calibration offers brightness gamma and a lower bound that respects power limits.
+
+![Quick controls](docs/images/quick-en.png)
+
+**Automation:** use the laptop panel as a brightness cap via `intel_backlight` events. Up to eight rules apply a saved profile’s manual color and brightness cap; the first matching interval wins. Overnight rules belong to the day they start. Local sunset/sunrise uses coordinates in tenths of a degree. Twilight ramps the night limit in minute steps. `acer-kbd timer 30` schedules a one-shot Off via user systemd; `acer-kbd timer 0` cancels it.
+
+**Recovery:** five snapshots are retained in `~/.config/acer-kbd/backups/`. An existing profile is backed up on the first launch or login after a version change, before import and before resetting. If the lighting profile is corrupt, **Restore last backup** preserves the damaged file and leaves the keyboard off. Use an export from your previous version to downgrade. **Check for updates** contacts GitHub only on request. `acer-kbd performance` measures three seconds of CPU usage and current cgroup memory for the active service and helper.
 
 - **Lighting:** choose Manual, Theme or Wallpaper. Returning to Manual restores your previous color. Off keeps your settings. The keyboard picture shows the requested output, not a sensor reading.
 - **Edit color:** available only in Manual. Use the color plane, screen picker (`hyprpicker`), HEX or RGB. Only Apply changes the LEDs and adds a recent color. Copying HEX and saving favorites remain available in automatic modes.
@@ -70,10 +82,12 @@ Open **Effects** (`Alt+9`). Use **On screen** to simulate one cycle. **Start eff
 
 - **Breathing** follows the current color. Set the minimum below the effective brightness to see the pulse.
 - **Gradient** blends 2–10 ordered colors from HEX, favorites or the current studio palette.
-- **Wallpaper** cycles through the wallpaper algorithms' results and follows background changes. It falls back to static lighting when no palette is available.
+- **Wallpaper** selects distinct hues from the full image or a horizontal third, falling back to algorithm results for a single hue and static lighting if no palette is available.
 - **Rainbow**, **Aurora**, **Sunset**, **Ocean** and **Candle** are built-in sequences.
 
-Cycles last 5–120 seconds. Eco samples at 5 Hz, Adaptive at 5 or 10 Hz depending on cycle length and palette size, Smooth at 20 Hz. Repeated RGB values are skipped. These are software effects: active animation requires recurring ACPI writes. Save a profile after applying the effect to keep it as a preset.
+- **Cyberpunk, Sakura, Forest, Arctic, Neon, Lava and Space** are additional palettes. Random generates an editable gradient. Drag colors or use the arrows to reorder; a 2× segment lasts twice as long as a 1× segment. Save up to 24 named palettes.
+
+Cycles last 5–120 seconds. Eco samples at 2 Hz and backs off according to CPU time per write. Adaptive samples at 5 or 10 Hz depending on cycle length and palette size, Smooth at 20 Hz. Repeated RGB values are skipped. These are software effects: active animation requires recurring ACPI writes. Save a profile after applying the effect to keep it as a preset.
 
 Effects are off by default. They run with the window closed and pause on idle (60 seconds or the configured dim threshold), display power-off, sleep and critical battery. On battery they default to static lighting. Manual Off and brightness limits take priority.
 

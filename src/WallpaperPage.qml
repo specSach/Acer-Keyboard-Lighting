@@ -15,6 +15,9 @@ ColumnLayout {
     function correct(delta) {
         ui.revise("correction", {value: Object.assign({}, adjust, delta)});
     }
+    function selectArea(delta) {
+        ui.revise("wallpaper", {value: Object.assign({}, cfg.wallpaper, delta)});
+    }
     onPinChanged: chosen = ""
     readonly property var descriptions: [
         qsTr("The most common colorful hue."),
@@ -75,6 +78,23 @@ ColumnLayout {
                 Layout.fillWidth: true
                 implicitHeight: 8
                 color: page.samples.colors[modelData] || "transparent"
+            }
+        }
+    }
+    RowLayout {
+        spacing: 4
+        Repeater {
+            model: [qsTr("Whole"), qsTr("Top"), qsTr("Center"), qsTr("Bottom")]
+            AppButton {
+                required property string modelData
+                required property int index
+                readonly property string region: ["full","top","center","bottom"][index]
+                text: modelData
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                selected: page.cfg.wallpaper.region === region
+                enabled: page.ui.ready && !page.controller.analyzing
+                onClicked: page.selectArea({region})
             }
         }
     }
@@ -147,6 +167,38 @@ ColumnLayout {
         }
     }
     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: page.ui.edge }
+    AppButton {
+        text: qsTr("Preview on keyboard")
+        symbol: "keyboard"
+        checkable: true
+        id: showKeyboard
+        selected: checked
+    }
+    Loader {
+        Layout.fillWidth: true
+        active: showKeyboard.checked
+        sourceComponent: KeyboardView {
+            tint: page.pin || page.hex || page.cfg.output_color
+            brightness: page.cfg.effective_brightness || 100
+            animate: false
+        }
+    }
+    Label {
+        visible: page.ui.prefs.favorites.length > 0 || !!page.cfg.wallpaper.prefer
+        text: qsTr("Preferred shade for Vibrant")
+        font.bold: true
+    }
+    Swatches {
+        visible: colors.length > 0
+        colors: page.ui.prefs.favorites
+        selected: page.cfg.wallpaper.prefer || ""
+        onPicked: hex => page.selectArea({prefer: hex === selected ? null : hex})
+    }
+    AppButton {
+        visible: !!page.cfg.wallpaper.prefer
+        text: qsTr("Clear preference")
+        onClicked: page.selectArea({prefer: null})
+    }
     Label { text: qsTr("Wallpaper override"); font.bold: true }
     Label {
         Layout.fillWidth: true
@@ -156,7 +208,7 @@ ColumnLayout {
               : qsTr("Choose a favorite to use only for this wallpaper. Add favorites with the star.")
     }
     Swatches {
-        visible: !page.pin && colors.length > 0
+        visible: colors.length > 0
         colors: page.ui.prefs.favorites
         selected: page.chosen
         onPicked: hex => page.chosen = hex
@@ -170,6 +222,23 @@ ColumnLayout {
         }
     }
     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: page.ui.edge }
+    ComboBox {
+        id: pinned
+        Layout.fillWidth: true
+        visible: count > 0
+        model: Object.keys(page.cfg.library.pins)
+        Accessible.name: qsTr("Wallpaper override")
+    }
+    RowLayout {
+        visible: pinned.count > 0
+        Rectangle { implicitWidth: 28; implicitHeight: 28; radius: 14; color: page.cfg.library.pins[pinned.currentText] || "transparent" }
+        AppButton {
+            text: qsTr("Pin favorite")
+            enabled: page.ui.ready && page.ui.prefs.favorites.includes(page.chosen)
+            onClicked: page.ui.revise("pin", {key:pinned.currentText,color:page.chosen})
+        }
+        AppButton { text: qsTr("Unpin"); onClicked: page.ui.revise("unpin", {key:pinned.currentText}) }
+    }
     Label { text: qsTr("Automatic color correction"); font.bold: true }
     Label {
         Layout.fillWidth: true

@@ -26,13 +26,14 @@ ApplicationWindow {
     property string studioColor
     readonly property var cfg: JSON.parse(controller.details)
     readonly property var prefs: JSON.parse(controller.preferences)
-    readonly property bool compact: width < 735 || height < 600
+    property bool quick: quickLaunch
+    readonly property bool compact: quick || width < 735 || height < 620
     readonly property bool ready: controller.available && !controller.busy && !selection.running
     readonly property string selectedMode: selection.mode || selection.applyingMode || controller.mode
     readonly property string selectedAlgorithm: selection.algorithm || selection.applyingAlgorithm || cfg.algorithm
     readonly property bool canEdit: ready && selectedMode === "manual" && controller.mode === "manual"
     property var editor: null
-    readonly property bool dialogOpen: !!editor || help.visible || confirm.visible
+    readonly property bool dialogOpen: !!editor || help.visible || confirm.visible || welcome.visible
     readonly property bool keys: !dialogOpen && !(activeFocusItem instanceof TextInput)
     readonly property color panel: Qt.tint(color, Qt.alpha(appTheme.foreground, 0.055))
     readonly property color edge: Qt.alpha(appTheme.foreground, 0.15)
@@ -44,30 +45,44 @@ ApplicationWindow {
     readonly property var titles: [qsTr("Lighting"), qsTr("Wallpaper"), qsTr("Transitions"), qsTr("Power"), qsTr("Settings"), qsTr("Profiles"), qsTr("Automation"), qsTr("Palette studio"), qsTr("Effects")]
     readonly property var symbols: ["sun", "image", "wave", "battery", "settings", "profiles", "clock", "palette", "spark"]
     property var effectDraft: null
+    property var previousLighting: null
+    property var editStart: null
     property int section: 0
     property string message
     property string operation
     property string importPath
     property string fileAction
     property bool staleWallpaper: true
+    readonly property string analysisKey: cfg.wallpaper.region + ":" + (cfg.wallpaper.prefer || "")
+    onAnalysisKeyChanged: {
+        staleWallpaper = true;
+        Qt.callLater(requestPreview);
+    }
     Component.onCompleted: {
         appLocale.select(prefs.language);
+        appTheme.selectAppearance(prefs.appearance);
         if (controller.notice === "interface-error")
             notify(qsTr("Check acer-kbd/interface.json and its permissions."));
-        width = Math.min(Screen.width, prefs.remember ? prefs.width : 852);
-        height = Math.min(Screen.height, prefs.remember ? prefs.height : 688);
-        if (!controller.available) controller.refresh();
+        resizePanel();
+        if (controller.firstStart) {
+            welcome.open();
+            controller.diagnose(false);
+        } else if (!controller.available) controller.refresh();
     }
     onClosing: event => {
         if (controller.busy || selection.running || dialogOpen) {
             event.accepted = false;
             return;
         }
-        if (prefs.remember && visibility === Window.Windowed && (width !== prefs.width || height !== prefs.height))
+        if (!quick && prefs.remember && visibility === Window.Windowed && (width !== prefs.width || height !== prefs.height))
             updatePrefs({width, height});
     }
-    onPrefsChanged: if (prefs && prefs.language) appLocale.select(prefs.language)
+    onPrefsChanged: if (prefs && prefs.language) {
+        appLocale.select(prefs.language);
+        appTheme.selectAppearance(prefs.appearance);
+    }
     onSectionChanged: {
+        if (quick && section !== 0) { quick = false; resizePanel(); }
         viewport.contentY = 0;
         // Keep keyboard masks through a burst of navigation.
         const keyboardPages = (1 << 0) | (1 << 2) | (1 << 7) | (1 << 8);
@@ -88,6 +103,10 @@ ApplicationWindow {
     }
     function updatePrefs(delta) {
         controller.customize(JSON.stringify(Object.assign({}, prefs, delta)));
+    }
+    function resizePanel() {
+        width = Math.min(Screen.width, quick ? 430 : prefs.remember ? prefs.width : 852);
+        height = Math.min(Screen.height, quick ? 490 : prefs.remember ? prefs.height : 688);
     }
     // Coalesce rapid source changes before touching the firmware or decoding
     // a wallpaper. Cross-category edits keep their original order.
@@ -193,8 +212,15 @@ ApplicationWindow {
         id: controller
         powerDetails: win.section === 3 || win.section === 8
         onPowerDetailsChanged: if (powerDetails) reload()
-        onBusyChanged: if (!busy) Qt.callLater(() => {
+        onBusyChanged: if (busy) {
+            win.editStart = available ? win.cfg : null;
+        } else Qt.callLater(() => {
             if (!controller.busy) {
+                if (!controller.statusCode && win.editStart && win.editStart !== win.cfg
+                        && win.editStart.enabled === win.cfg.enabled) {
+                    win.previousLighting = [win.editStart,win.cfg];
+                }
+                win.editStart = null;
                 selection.applyingMode = "";
                 selection.applyingAlgorithm = "";
             }
@@ -207,6 +233,7 @@ ApplicationWindow {
             if (notice === "edit-error") win.notify(qsTr("Check the values, name or current wallpaper."));
             if (notice === "profile-error") win.notify(qsTr("Check the profile name, values and limit of 32 profiles. Existing names cannot be overwritten."));
             if (notice === "exported") win.notify(qsTr("Settings exported"));
+            if (notice === "timer") win.notify(qsTr("Timer updated"));
             if (notice === "interface-error") win.notify(qsTr("Check acer-kbd/interface.json and its permissions."));
             if (notice === "file-error") win.notify(qsTr("Check the backup format, .json extension and file permissions."));
         }
@@ -270,6 +297,13 @@ ApplicationWindow {
     Shortcut { sequence: "?"; enabled: win.keys; onActivated: help.open() }
     Shortcut { sequences: ["Q", StandardKey.Quit]; enabled: win.keys; onActivated: win.close() }
     Shortcut { sequence: "Ctrl+Space"; enabled: !win.dialogOpen && win.ready; onActivated: controller.setPower(!controller.enabled) }
+    function undo() {
+        if (previousLighting && ready) {
+            controller.transfer("undo", JSON.stringify(previousLighting));
+            previousLighting = null;
+        }
+    }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: win.keys && win.ready && !!win.previousLighting; onActivated: win.undo() }
     Component {
         id: editorFactory
         ColorEditor {
@@ -290,6 +324,57 @@ ApplicationWindow {
         width: Math.min(win.width - 26, 434)
         padding: 21
         background: Rectangle { color: win.color; radius: appTheme.radius; border.color: win.edge }
+    }
+    Sheet {
+        id: welcome
+        readonly property var report: JSON.parse(controller.diagnostics)
+        onClosed: if (!controller.available && !controller.busy) controller.refresh()
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                Image { source: "qrc:/acer-kbd.svg"; sourceSize.width: 96; sourceSize.height: 96; Layout.preferredWidth: 48; Layout.preferredHeight: 48 }
+                Label { text: qsTr("Keyboard lighting"); font.bold: true; font.pixelSize: 18 }
+            }
+            ComboBox {
+                Layout.fillWidth: true
+                model: [qsTr("System"),"English","Русский"]
+                currentIndex: ["system","en","ru"].indexOf(win.prefs.language)
+                onActivated: i => win.updatePrefs({language:["system","en","ru"][i]})
+            }
+            Label {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: controller.busy ? qsTr("Checking…") : welcome.report.error ? win.errorText(welcome.report.error) :
+                    (welcome.report.model || "A715-59G") + " · BIOS " + (welcome.report.bios || "—") + "\nACPI: " + (welcome.report.driver ? "OK" : "—")
+            }
+            ComboBox {
+                id: initialMode
+                Layout.fillWidth: true
+                model: [qsTr("Manual"),qsTr("Theme"),qsTr("Wallpaper")]
+                currentIndex: 1
+            }
+            CheckBox { id: setupAutomation; text: qsTr("Automation") }
+            AppButton {
+                Layout.fillWidth: true; primary: true
+                text: qsTr("Apply")
+                enabled: !controller.busy
+                onClicked: {
+                    if (setupAutomation.checked) win.section = 6;
+                    welcome.close();
+                }
+            }
+        }
+    }
+    Connections {
+        target: controller
+        property bool initial: controller.firstStart
+        function onAvailableChanged() {
+            if (initial && controller.available) {
+                initial = false;
+                const mode = ["manual","theme","wallpaper"][initialMode.currentIndex];
+                if (controller.mode !== mode) Qt.callLater(() => win.chooseMode(mode));
+            }
+        }
     }
     Sheet {
         id: help
@@ -317,7 +402,9 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: win.operation === "import-profile" ? qsTr("Add this profile without applying it?")
+                text: win.operation === "recover" ? qsTr("Keep the damaged file and restore the last valid lighting backup with the keyboard off?")
+                    : win.operation === "previous" ? qsTr("Restore the last valid backup? Current settings will be backed up first.")
+                    : win.operation === "import-profile" ? qsTr("Add this profile without applying it?")
                     : win.operation === "import" ? qsTr("Replace lighting, automation, profiles, preferences and colors with this backup?")
                     : win.operation === "reset" ? qsTr("Reset lighting, automation and preferences and delete all profiles, links and saved colors?")
                     : win.operation === "power" ? qsTr("Reset power profiles and disable power management?")
@@ -327,9 +414,9 @@ ApplicationWindow {
                 Layout.alignment: Qt.AlignRight
                 AppButton { text: qsTr("Cancel"); onClicked: confirm.close() }
                 AppButton {
-                    text: win.operation.startsWith("import") ? qsTr("Import") : qsTr("Reset")
+                    text: ["previous","recover"].includes(win.operation) ? qsTr("Restore") : win.operation.startsWith("import") ? qsTr("Import") : qsTr("Reset")
                     primary: true
-                    enabled: win.ready
+                    enabled: win.ready || (win.operation === "recover" && !controller.busy)
                     onClicked: {
                         confirm.close();
                         if (["power", "transition"].includes(win.operation)) controller.configure(win.operation + " reset");
@@ -369,14 +456,19 @@ ApplicationWindow {
                     Layout.topMargin: 10
                     Layout.bottomMargin: 22
                     spacing: 11
-                    Glyph { name: "keyboard"; ink: win.accent; implicitWidth: 34; implicitHeight: 34 }
+                    Image { source: "qrc:/acer-kbd.svg"; sourceSize.width: 96; sourceSize.height: 96; Layout.preferredWidth: 44; Layout.preferredHeight: 44 }
                     Label { text: "Keyboard\nLighting"; font.pixelSize: 17; font.bold: true; lineHeight: 0.93 }
                 }
-                Repeater { model: 4; Navigation {} }
-                Navigation { index: 5 }
-                Navigation { index: 6 }
-                Navigation { index: 7 }
+                Navigation { index: 0 }
                 Navigation { index: 8 }
+                Navigation { index: 2 }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.edge }
+                Navigation { index: 1 }
+                Navigation { index: 7 }
+                Navigation { index: 5 }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.edge }
+                Navigation { index: 6 }
+                Navigation { index: 3 }
                 Item { Layout.fillHeight: true }
                 Navigation { index: 4 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.edge }
@@ -404,7 +496,7 @@ ApplicationWindow {
                 Layout.rightMargin: 5
                 ColumnLayout {
                     spacing: 1
-                    Label { text: win.titles[win.section]; font.pixelSize: win.compact ? 22 : 25; font.bold: true }
+                    Label { text: win.quick ? qsTr("Quick controls") : win.titles[win.section]; font.pixelSize: win.compact ? 22 : 25; font.bold: true }
                     Label { text: "Acer Aspire A715-59G"; color: win.muted; font.pixelSize: 13 }
                 }
                 Item { Layout.fillWidth: true }
@@ -419,7 +511,7 @@ ApplicationWindow {
                 }
             }
             RowLayout {
-                visible: win.compact
+                visible: win.compact && !win.quick
                 spacing: 2
                 Repeater { model: win.titles.length; Navigation {} }
                 AppButton { symbol: "help"; quiet: true; hint: qsTr("Keyboard shortcuts"); onClicked: help.open() }
@@ -486,7 +578,32 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     text: controller.busy ? qsTr("Updating…") : win.message || (controller.statusCode ? win.errorText(controller.statusCode)
                           : win.cfg.power.enabled && (!supplyEvents.connected || !win.cfg.power_source) ? qsTr("Power data unavailable. Check UPower.")
+                          : win.cfg.state.sleeping ? qsTr("Sleep")
+                          : win.cfg.state.locked ? qsTr("Screen lock")
+                          : win.cfg.state.idle ? qsTr("Inactivity")
+                          : win.cfg.state.scheduled ? qsTr("Scheduled color")
+                          : win.cfg.state.night ? qsTr("Night schedule")
+                          : win.cfg.state.panel ? qsTr("Display limit: %1%").arg(win.cfg.state.panel)
                           : win.cfg.theme ? qsTr("Theme: %1").arg(win.cfg.theme) : qsTr("Keyboard lighting"))
+                }
+                AppButton {
+                    visible: !!win.previousLighting
+                    symbol: "undo"
+                    hint: qsTr("Undo") + "  Ctrl+Z"
+                    quiet: true
+                    enabled: win.ready
+                    onClicked: win.undo()
+                }
+                AppButton {
+                    objectName: "quickToggle"
+                    symbol: win.quick ? "settings" : "keyboard"
+                    quiet: true
+                    hint: win.quick ? qsTr("Full window") : qsTr("Quick controls")
+                    onClicked: {
+                        win.section = 0;
+                        win.quick = !win.quick;
+                        win.resizePanel();
+                    }
                 }
                 AppButton {
                     symbol: "refresh"

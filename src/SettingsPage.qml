@@ -75,10 +75,24 @@ ColumnLayout {
         }
     }
     AppButton {
+        text: qsTr("Restore last backup")
+        enabled: page.ui.ready || page.ui.backend.statusCode === "invalid-profile"
+        onClicked: page.ui.ask(page.ui.backend.available ? "previous" : "recover")
+    }
+    AppButton {
         objectName: "resetAll"
         text: qsTr("Reset all settings")
         enabled: page.ui.ready
         onClicked: page.ui.ask("reset")
+    }
+    RowLayout {
+        Label { text: qsTr("Appearance"); Layout.fillWidth: true }
+        ComboBox {
+            readonly property var styles: ["omarchy","system","light","dark"]
+            model: ["Omarchy", qsTr("System"), qsTr("Light"), qsTr("Dark")]
+            currentIndex: styles.indexOf(page.prefs.appearance)
+            onActivated: i => page.ui.updatePrefs({appearance: styles[i]})
+        }
     }
     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: page.ui.edge }
     AppButton {
@@ -104,6 +118,18 @@ ColumnLayout {
                 }
             }
         }
+        Adjuster {
+            title: qsTr("Brightness gamma")
+            minimum: 100; maximum: 300; suffix: "×0.01"
+            amount: page.ui.cfg.correction.gamma
+            onEdited: v => page.ui.revise("correction", {value: Object.assign({}, page.ui.cfg.correction, {gamma: v})})
+        }
+        Adjuster {
+            title: qsTr("Gamma floor")
+            enabled: page.ui.cfg.correction.gamma > 100
+            amount: page.ui.cfg.correction.floor
+            onEdited: v => page.ui.revise("correction", {value: Object.assign({}, page.ui.cfg.correction, {floor: v})})
+        }
         GridLayout {
             columns: page.width < 430 ? 1 : 2
             AppButton {
@@ -111,10 +137,29 @@ ColumnLayout {
                 enabled: page.ui.cfg.effective_brightness > 0
                 onClicked: page.ui.backend.configure("test-white")
             }
-            AppButton { text: qsTr("Restore defaults"); onClicked: page.calibrateChannels([100, 100, 100]) }
+            AppButton {
+                text: qsTr("Restore defaults")
+                onClicked: page.ui.revise("correction", {value: Object.assign({}, page.ui.cfg.correction, {rgb: [100,100,100], gamma: 100, floor: 1})})
+            }
         }
     }
     Label { text: qsTr("Diagnostics"); font.bold: true }
+    AppButton {
+        text: qsTr("Measure service load") + " · 3 " + qsTr("s")
+        enabled: page.ui.backend.performance !== "running"
+        onClicked: page.ui.backend.measure()
+    }
+    Label {
+        Layout.fillWidth: true; wrapMode: Text.Wrap
+        visible: !!page.ui.backend.performance
+        text: {
+            const result = page.ui.backend.performance;
+            if (!result || result === "running") return qsTr("Checking…");
+            if (result === "unavailable") return qsTr("Service inactive or counters unavailable.");
+            const data = JSON.parse(result);
+            return "CPU: " + data.cpu_percent.toFixed(3) + "%  ·  cgroup: " + (data.memory_bytes / 1048576).toFixed(2) + " MiB";
+        }
+    }
     AppButton {
         text: qsTr("Check connection")
         symbol: "refresh"
@@ -134,7 +179,9 @@ ColumnLayout {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: [
-                "Acer Aspire A715-59G · v" + Qt.application.version,
+                (page.report.model || "—") + " · " + (page.report.board || "—") + " · BIOS " + (page.report.bios || "—"),
+                "Keyboard Lighting · v" + Qt.application.version,
+                "intel_backlight: " + parent.stateText(page.report.panel),
                 qsTr("Controller: %1").arg(page.report.error || (page.report.controller ? "OK" : "—")),
                 "ACPI: " + parent.stateText(page.report.driver),
                 "Omarchy: " + parent.stateText(page.report.sync),
@@ -157,5 +204,43 @@ ColumnLayout {
             AppButton { text: qsTr("Clear cache"); onClicked: page.ui.backend.diagnose(true) }
         }
     }
-    Label { text: "Keyboard Lighting  ·  v" + Qt.application.version; font.pixelSize: 13; color: page.ui.muted }
+    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: page.ui.edge }
+    RowLayout {
+        Image { source: "qrc:/acer-kbd.svg"; sourceSize.width: 128; sourceSize.height: 128; Layout.preferredWidth: 56; Layout.preferredHeight: 56 }
+        ColumnLayout {
+            Label { text: "Keyboard Lighting  ·  v" + Qt.application.version; font.bold: true }
+            Label { text: "A715-59G · RTH · BIOS V1.16 · MIT"; color: page.ui.muted; font.pixelSize: 13 }
+        }
+    }
+    readonly property string repo: "https://github.com/specSach/Acer-Keyboard-Lighting"
+    property string latest
+    property string changes
+    property bool checking: false
+    AppButton {
+        text: page.checking ? qsTr("Checking…") : qsTr("Check for updates")
+        enabled: !page.checking
+        onClicked: {
+            const request = new XMLHttpRequest();
+            page.checking = true;
+            request.onreadystatechange = function() {
+                if (request.readyState !== XMLHttpRequest.DONE) return;
+                page.checking = false;
+                try {
+                    const release = JSON.parse(request.responseText);
+                    if (request.status !== 200 || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) throw Error();
+                    page.latest = release.tag_name;
+                    page.changes = String(release.body || "").slice(0, 900);
+                } catch (e) { page.ui.notify(qsTr("Could not reach GitHub.")); }
+            };
+            request.open("GET", "https://api.github.com/repos/specSach/Acer-Keyboard-Lighting/releases/latest");
+            request.send();
+        }
+    }
+    Label {
+        visible: !!page.latest
+        textFormat: Text.PlainText
+        Layout.fillWidth: true; wrapMode: Text.Wrap
+        text: qsTr("Latest stable: %1").arg(page.latest) + "\n" + page.changes
+    }
+    AppButton { text: qsTr("Releases on GitHub"); onClicked: Qt.openUrlExternally(page.repo + "/releases") }
 }

@@ -7,6 +7,15 @@ use std::{collections::BTreeMap, fs, path::Path};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Automation {
+    pub panel: bool,
+    pub solar: bool,
+    pub latitude: i16,
+    pub longitude: i16,
+    pub twilight: u8,
+    pub shutdown: bool,
+    pub login_ms: u16,
+    pub wake_ms: u16,
+    pub periods: bool,
     pub idle: bool,
     pub dim_after: u16,
     pub off_after: u16,
@@ -24,6 +33,15 @@ pub struct Automation {
 impl Default for Automation {
     fn default() -> Self {
         Self {
+            panel: false,
+            solar: false,
+            latitude: 0,
+            longitude: 0,
+            twilight: 0,
+            shutdown: false,
+            login_ms: 0,
+            wake_ms: 0,
+            periods: false,
             idle: false,
             dim_after: 30,
             off_after: 120,
@@ -48,11 +66,23 @@ impl Automation {
             && self.start < 1440
             && self.end < 1440
             && self.start != self.end
+            && self.twilight <= 120
+            && (-900..=900).contains(&self.latitude)
+            && (-1800..=1800).contains(&self.longitude)
+            && [self.login_ms, self.wake_ms]
+                .iter()
+                .all(|v| *v == 0 || (300..=3000).contains(v))
     }
     pub fn watch(self) -> bool {
-        self.idle || self.lock || self.sleep || self.night
+        self.idle
+            || self.lock
+            || self.sleep
+            || self.night
+            || self.panel
+            || self.shutdown
+            || self.periods
     }
-    fn at_night(self, minute: u16) -> bool {
+    pub(crate) fn at_night(self, minute: u16) -> bool {
         self.night
             && if self.start < self.end {
                 (self.start..self.end).contains(&minute)
@@ -62,21 +92,12 @@ impl Automation {
     }
 }
 
-fn local_minute() -> u16 {
-    // localtime_r uses the desktop's timezone including daylight saving.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            return 0;
-        }
-        (tm.tm_hour * 60 + tm.tm_min) as u16
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct State {
+    pub panel: Option<Level>,
+    pub scheduled: Option<Profile>,
+    pub depth: u8,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub effect_paused: bool,
     pub idle: u8,
@@ -89,6 +110,8 @@ pub struct State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Correction {
+    pub gamma: u16,
+    pub floor: Level,
     pub saturation: u8,
     pub minimum: u8,
     pub intensity: Level,
@@ -99,6 +122,8 @@ pub struct Correction {
 impl Default for Correction {
     fn default() -> Self {
         Self {
+            gamma: 100,
+            floor: Level(1),
             saturation: 100,
             minimum: 0,
             intensity: Level::FULL,
@@ -110,9 +135,15 @@ impl Default for Correction {
 
 impl Correction {
     pub fn valid(self) -> bool {
-        self.saturation <= 200 && self.minimum <= 100 && (-100..=100).contains(&self.temperature)
+        self.saturation <= 200
+            && self.minimum <= 100
+            && (-100..=100).contains(&self.temperature)
+            && (100..=300).contains(&self.gamma)
     }
     pub(super) fn apply(self, color: Color, automatic: bool, warm: bool) -> Color {
+        self.tint(color, automatic, if warm { 100 } else { 0 })
+    }
+    pub(super) fn tint(self, color: Color, automatic: bool, depth: u8) -> Color {
         let mut channels = color.0.map(f64::from);
         let mut temperature = 0.0;
         if automatic {
@@ -126,8 +157,8 @@ impl Correction {
             channels = channels.map(|v| v * self.intensity.get() as f64 / 100.);
             temperature = self.temperature as f64 / 200.;
         }
-        if warm {
-            temperature = (temperature + 0.35).min(0.75);
+        if depth != 0 {
+            temperature = (temperature + 0.0035 * f64::from(depth)).min(0.75);
         }
         channels[0] *= 1. + temperature.min(0.);
         channels[1] *= 1. - temperature.abs() * 0.4;
@@ -146,11 +177,22 @@ impl Correction {
 
 impl Settings {
     pub fn output_color(self) -> Color {
-        self.correction.apply(
-            self.profile.color,
-            self.mode != Mode::Manual && self.state.pinned.is_none(),
-            self.state.night && self.automation.warm,
+        self.correction.tint(
+            self.state.scheduled.unwrap_or(self.profile).color,
+            self.state.scheduled.is_none()
+                && self.mode != Mode::Manual
+                && self.state.pinned.is_none(),
+            self.warmth(),
         )
+    }
+    pub(crate) fn warmth(self) -> u8 {
+        if !self.state.night || !self.automation.warm {
+            0
+        } else if self.automation.twilight == 0 {
+            100
+        } else {
+            self.state.depth.min(100)
+        }
     }
     // Only the subscriptions and timer deadlines are fixed for the lifetime
     // of the monitor. Brightness, colors and thresholds are loaded per event.
@@ -158,6 +200,15 @@ impl Settings {
         let a = self.automation;
         (
             self.effect.enabled,
+            (
+                a.panel,
+                a.shutdown,
+                a.periods,
+                a.solar,
+                a.latitude,
+                a.longitude,
+                a.twilight,
+            ),
             self.power.enabled,
             a.idle.then_some((a.dim_after, a.off_after)),
             a.lock.then_some(a.display),
@@ -175,11 +226,29 @@ impl Settings {
         if state.sleeping || state.locked || state.idle == 2 {
             return None;
         }
+        if let Some(p) = state.scheduled {
+            brightness.0 = brightness.0.min(p.brightness.0);
+        }
+        if let Some(level) = state.panel {
+            brightness.0 = brightness.0.min(level.0);
+        }
         if state.idle == 1 {
             brightness.0 = brightness.0.min(a.dim_level.0);
         }
         if state.night {
-            brightness.0 = brightness.0.min(a.limit.0);
+            let depth = if a.twilight == 0 {
+                100
+            } else {
+                state.depth.min(100)
+            };
+            brightness.0 = brightness
+                .0
+                .min(100 - ((100 - a.limit.0) as u16 * depth as u16 / 100) as u8);
+        }
+        if self.correction.gamma != 100 {
+            let v = (100. * (brightness.0 as f64 / 100.).powf(self.correction.gamma as f64 / 100.))
+                .round() as u8;
+            brightness.0 = v.max(self.correction.floor.0).min(brightness.0);
         }
         Some(Profile {
             brightness,
@@ -232,6 +301,7 @@ impl Preset {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Library {
+    pub periods: Vec<crate::schedule::Period>,
     pub profiles: BTreeMap<String, Preset>,
     pub themes: BTreeMap<String, Preset>,
     pub pins: BTreeMap<String, Color>,
@@ -250,19 +320,60 @@ pub struct Document {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Edit {
-    Import { name: String, preset: Preset },
-    Save { name: String },
-    Rename { name: String, to: String },
-    Duplicate { name: String, to: String },
-    Delete { name: String },
-    Use { name: String },
-    Bind { theme: String },
-    Unbind { theme: String },
-    Pin { key: String, color: Color },
-    Unpin { key: String },
-    Automation { value: Automation },
-    Correction { value: Correction },
-    Effect { value: crate::effects::Effect },
+    #[serde(skip)]
+    Undo {
+        before: Box<Document>,
+        after: Box<Document>,
+    },
+    Wallpaper {
+        value: palette::Wallpaper,
+    },
+    Periods {
+        value: Vec<crate::schedule::Period>,
+    },
+    Import {
+        name: String,
+        preset: Preset,
+    },
+    Save {
+        name: String,
+    },
+    Rename {
+        name: String,
+        to: String,
+    },
+    Duplicate {
+        name: String,
+        to: String,
+    },
+    Delete {
+        name: String,
+    },
+    Use {
+        name: String,
+    },
+    Bind {
+        theme: String,
+    },
+    Unbind {
+        theme: String,
+    },
+    Pin {
+        key: String,
+        color: Color,
+    },
+    Unpin {
+        key: String,
+    },
+    Automation {
+        value: Automation,
+    },
+    Correction {
+        value: Correction,
+    },
+    Effect {
+        value: crate::effects::Effect,
+    },
 }
 
 pub fn theme(current: Option<&Path>) -> String {
@@ -293,6 +404,11 @@ fn name_ok(name: &str, limit: usize) -> bool {
 impl Library {
     pub fn valid(&self) -> bool {
         self.profiles.len() <= 32
+            && self.periods.len() <= 8
+            && self
+                .periods
+                .iter()
+                .all(|p| p.valid() && self.profiles.contains_key(&p.name))
             && self.themes.len() <= 64
             && self.pins.len() <= 128
             && self.bound.is_some() == self.fallback.is_some()
@@ -317,7 +433,9 @@ impl Library {
 
 impl Document {
     pub fn valid(&self) -> bool {
-        self.lighting.valid() && self.library.valid()
+        self.lighting.valid()
+            && self.library.valid()
+            && self.lighting.automation.periods != self.library.periods.is_empty()
     }
     pub fn read() -> Result<Self, Failure> {
         Self::load_from(&crate::config_dir().ok_or(Failure::IoError)?)
@@ -345,14 +463,14 @@ impl Document {
     }
 
     pub(super) fn prepare(&mut self, current: Option<&Path>, mode: Mode) {
+        self.scheduled();
         let s = &mut self.lighting;
         s.state.effect_paused &= s.effect.enabled;
         if !s.automation.idle {
             s.state.idle = 0;
         }
         s.state.locked &= s.automation.lock;
-        s.state.sleeping &= s.automation.sleep;
-        s.state.night = s.automation.night && s.automation.at_night(local_minute());
+        s.state.sleeping &= s.automation.sleep || s.automation.shutdown;
         s.state.pinned = if mode == Mode::Wallpaper && !self.library.pins.is_empty() {
             wallpaper_key(current).and_then(|k| self.library.pins.get(&k).copied())
         } else {
@@ -361,10 +479,35 @@ impl Document {
     }
 
     pub(super) fn edit(&mut self, edit: Edit, current: Option<&Path>) -> Result<(), Failure> {
+        if let Edit::Undo { before, after } = edit {
+            // This comparison runs under profile.lock. Another window or CLI
+            // can supersede an edit, while idle and power events may not.
+            if self.library != after.library
+                || self.lighting.persistent() != after.lighting.persistent()
+                || !before.valid()
+                || self.lighting.enabled != before.lighting.enabled
+            {
+                return Err(Failure::InvalidInput);
+            }
+            let state = self.lighting.state;
+            let interrupted = self.lighting.interrupted_rgb;
+            let power = self.lighting.active_power;
+            *self = *before;
+            self.lighting.state = state;
+            self.lighting.active_power = power;
+            self.lighting.interrupted_rgb = interrupted;
+            self.select_theme(current);
+            return Ok(());
+        }
         let lib = &mut self.library;
         let s = &mut self.lighting;
         let invalid = Failure::InvalidInput;
         match edit {
+            Edit::Wallpaper { value } => s.wallpaper = value,
+            Edit::Periods { value } => {
+                s.automation.periods = !value.is_empty();
+                lib.periods = value;
+            }
             Edit::Automation { value } => {
                 if s.automation.idle != value.idle
                     || s.automation.dim_after != value.dim_after
@@ -397,6 +540,8 @@ impl Document {
             }
             Edit::Delete { name } => {
                 lib.profiles.remove(&name).ok_or(invalid)?;
+                lib.periods.retain(|p| p.name != name);
+                s.automation.periods = !lib.periods.is_empty();
             }
             Edit::Rename { ref name, ref to } | Edit::Duplicate { ref name, ref to } => {
                 if lib.profiles.contains_key(to) {
@@ -404,6 +549,11 @@ impl Document {
                 }
                 let p = *lib.profiles.get(name).ok_or(invalid)?;
                 if matches!(edit, Edit::Rename { .. }) {
+                    for p in &mut lib.periods {
+                        if p.name == *name {
+                            p.name = to.clone();
+                        }
+                    }
                     lib.profiles.remove(name);
                 }
                 lib.profiles.insert(to.clone(), p);
@@ -414,7 +564,9 @@ impl Document {
             Edit::Unbind { theme: key } => {
                 lib.themes.remove(&key).ok_or(invalid)?;
             }
-            Edit::Pin { key, color } if wallpaper_key(current).as_ref() == Some(&key) => {
+            Edit::Pin { key, color }
+                if lib.pins.contains_key(&key) || wallpaper_key(current).as_ref() == Some(&key) =>
+            {
                 lib.pins.insert(key, color);
             }
             Edit::Unpin { key } => {
@@ -430,6 +582,24 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn undo_preserves_idle_and_rejects_an_external_edit() {
+        let before = Document::default();
+        let mut after = before.clone();
+        after.lighting.profile.brightness = Level(22);
+        let undo = || Edit::Undo {
+            before: Box::new(before.clone()),
+            after: Box::new(after.clone()),
+        };
+        let mut live = after.clone();
+        live.lighting.state.idle = 2;
+        live.edit(undo(), None).unwrap();
+        assert_eq!(live.lighting.profile, before.lighting.profile);
+        assert_eq!(live.lighting.state.idle, 2);
+        live.lighting.enabled = false;
+        assert_eq!(live.edit(undo(), None), Err(Failure::InvalidInput));
+        assert!(!live.lighting.enabled);
+    }
     #[test]
     fn theme_switches_and_pins_restore_the_global_manual_color() {
         let root = tempfile::tempdir().unwrap();

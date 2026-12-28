@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acer-kbd"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "acer-kbd-core",
  "base64",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "acer-kbd-core"
-version = "0.10.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "cc",
  "libc",

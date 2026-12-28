@@ -28,7 +28,7 @@ QMAKE=/usr/bin/qmake6 cargo clippy --workspace --all-targets --release --locked 
 git diff --check
 ```
 
-После изменений автоматизации проверьте на устройстве ручное выключение, гашение экрана и восстановление после сна. Для проверки интерфейса используйте `ACER_KBD_STRESS=full bin/test --offline`.
+После изменений автоматизации проверьте на устройстве ручное выключение, гашение экрана и восстановление после сна. Для проверки интерфейса используйте `ACER_KBD_STRESS=full bin/test --offline`. Для RC используйте `--prerelease --latest=false`, тег вида `v1.0.0-rc.1` и версию Arch `1.0.0rc1`. До стабильного релиза замерьте `acer-kbd performance` со статическим цветом и при каждом режиме плавности, проверьте работу от батареи и обновление с предыдущей версии.
 
 ## Сборка и публикация
 
@@ -36,7 +36,7 @@ git diff --check
 
 ```sh
 set -e
-version=0.10.1
+version=1.0.0
 out=$(mktemp -d /var/tmp/acer-kbd-release.XXXXXXXX)
 git archive HEAD | tar -x -C "$out"
 (

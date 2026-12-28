@@ -2,6 +2,7 @@
 
 #include <QFutureWatcher>
 #include <QQuickImageProvider>
+#include <QUrl>
 
 class PaletteStudio final : public QQuickImageProvider {
     Q_OBJECT
@@ -14,6 +15,9 @@ public:
     PaletteStudio();
     ~PaletteStudio() override;
     Q_INVOKABLE void load(const QString &path);
+    Q_INVOKABLE void dropFile(const QUrl &file) {
+        if (file.isLocalFile() && file.host().isEmpty()) load(file.toLocalFile());
+    }
     Q_INVOKABLE void clear();
     bool loading() const { return pending; }
     QString error() const { return current.error; }

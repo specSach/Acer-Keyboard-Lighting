@@ -11,10 +11,10 @@ ColumnLayout {
     readonly property bool manual: cfg.mode === "manual"
     spacing: 14
     KeyboardView {
-        visible: page.ui.prefs.keyboard
+        visible: page.ui.prefs.keyboard && !page.ui.quick
         tint: page.manual && presets.hoverColor || page.cfg.output_color
         brightness: !page.controller.available || !page.controller.enabled ? 0
-            : page.cfg.power.enabled || page.cfg.state.night || page.cfg.state.idle || page.cfg.state.locked || page.cfg.state.sleeping ? page.cfg.effective_brightness : intensity.current
+            : page.limited ? page.cfg.effective_brightness : intensity.current
         animate: page.ui.prefs.animations && page.ui.active
     }
     RowLayout {
@@ -92,7 +92,7 @@ ColumnLayout {
         onPicked: hex => page.controller.chooseColor(hex)
     }
     AppButton {
-        visible: page.cfg.effect.enabled
+        visible: page.cfg.effect.enabled && !page.ui.quick
         symbol: "spark"
         selected: true
         text: qsTr("Effects") + " · " + qsTr("On")
@@ -109,15 +109,35 @@ ColumnLayout {
         enabled: page.ui.ready && !page.cfg.power.enabled
         onEdited: v => page.controller.chooseBrightness(v)
     }
+    readonly property bool limited: !!(cfg.power.enabled || cfg.state.night || cfg.state.idle || cfg.state.locked || cfg.state.sleeping || cfg.state.panel || cfg.state.scheduled || cfg.correction.gamma !== 100)
     Label {
         Layout.fillWidth: true
-        visible: !page.controller.enabled || page.cfg.power.enabled || page.cfg.state.night || page.cfg.state.idle > 0 || page.cfg.state.locked || page.cfg.state.sleeping
+        visible: !page.controller.enabled || page.limited
         wrapMode: Text.WordWrap
         color: page.ui.muted
         text: !page.controller.enabled ? qsTr("Your settings will apply when you turn the light on.")
-              : page.cfg.state.night || page.cfg.state.idle || page.cfg.state.locked || page.cfg.state.sleeping ? qsTr("Automatic brightness: %1%").arg(page.cfg.effective_brightness)
+              : !page.cfg.power.enabled || page.cfg.state.night || page.cfg.state.idle || page.cfg.state.locked || page.cfg.state.sleeping ? qsTr("Automatic brightness: %1%").arg(page.cfg.effective_brightness)
               : !page.cfg.effective_brightness ? qsTr("Lighting is off because the battery is critical.")
               : qsTr("Brightness is controlled by the active power profile.")
+    }
+    RowLayout {
+        visible: page.ui.quick
+        AppButton { symbol: "spark"; text: qsTr("Effects"); selected: page.cfg.effect.enabled; onClicked: page.ui.section = 8 }
+        AppButton {
+            Layout.fillWidth: true
+            enabled: page.ui.ready
+            text: page.cfg.effect.enabled ? qsTr("Stop effect") : qsTr("Start effect")
+            onClicked: page.controller.configure(page.cfg.effect.enabled ? "effect off" : "effect on")
+        }
+    }
+    ComboBox {
+        visible: page.ui.quick && count > 0
+        Layout.fillWidth: true
+        enabled: page.ui.ready
+        model: Object.keys(page.cfg.library.profiles)
+        currentIndex: -1
+        displayText: qsTr("Profiles")
+        onActivated: index => page.ui.revise("use", {name: model[index]})
     }
     AppButton {
         visible: !!page.cfg.library.bound
@@ -127,6 +147,7 @@ ColumnLayout {
     }
     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: page.ui.edge }
     SettingSwitch {
+        visible: !page.ui.quick
         text: qsTr("Smooth transitions")
         symbol: "wave"
         value: page.cfg.transition.enabled
@@ -134,6 +155,7 @@ ColumnLayout {
         onRequested: state => page.controller.configure("transition " + state)
     }
     SettingSwitch {
+        visible: !page.ui.quick
         text: qsTr("Power management")
         symbol: "battery"
         value: page.cfg.power.enabled

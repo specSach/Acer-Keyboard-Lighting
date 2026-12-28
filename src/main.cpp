@@ -12,16 +12,16 @@
 #include <QQuickWindow>
 
 // Rust owns the controller and CLI. This adapter only sets up the Qt shell.
-int run_window(int (*test)(QQuickWindow *)) {
+static int showWindow(int (*test)(QQuickWindow *), bool quick) {
     int argc = 1;
     char applicationName[] = "acer-kbd";
     char *argv[] = {applicationName, nullptr};
     QGuiApplication app(argc, argv);
     app.setOrganizationName("AcerKbd");
     app.setApplicationName("acer-kbd");
-    app.setApplicationVersion("0.10.0");
+    app.setApplicationVersion("1.0.0-rc.1");
     app.setDesktopFileName("acer-kbd");
-    app.setWindowIcon(QIcon::fromTheme("acer-kbd"));
+    app.setWindowIcon(QIcon(":/acer-kbd.svg"));
     QQuickStyle::setStyle("Material");
 
     Locale locale;
@@ -34,6 +34,7 @@ int run_window(int (*test)(QQuickWindow *)) {
     });
     Portal portal;
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("quickLaunch", quick);
     auto *studio = new PaletteStudio;
     engine.addImageProvider("studio", studio);
     engine.rootContext()->setContextProperty("paletteStudio", studio);
@@ -81,4 +82,5 @@ int run_window(int (*test)(QQuickWindow *)) {
     return app.exec();
 }
 
-int run_gui() { return run_window(nullptr); }
+int run_window(int (*test)(QQuickWindow *)) { return showWindow(test, false); }
+int run_gui(bool quick) { return showWindow(nullptr, quick); }

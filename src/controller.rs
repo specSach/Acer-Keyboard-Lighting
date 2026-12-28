@@ -4,19 +4,23 @@ pub mod ffi {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
         include!("acer-kbd/src/gui.h");
-        fn run_gui() -> i32;
+        fn run_gui(quick: bool) -> i32;
+        // Keep the Qt entry point ABI explicit across the CXX bridge.
+        #[allow(clippy::too_many_arguments)]
         fn run_power_monitor(
             dim: i32,
             off: i32,
             lock_mode: i32,
             sleep: bool,
-            start: i32,
-            end: i32,
+            clock: bool,
+            panel: bool,
+            shutdown: bool,
             power: bool,
         ) -> i32;
     }
 
     extern "Rust" {
+        fn next_boundary() -> i32;
         fn studio_colors(rgba: &[u8]) -> Vec<u32>;
         fn session_update(idle: u8, locked: bool, sleeping: bool, resume: bool) -> bool;
         fn interrupt_update();
@@ -31,6 +35,7 @@ pub mod ffi {
         #[qproperty(i32, brightness)]
         #[qproperty(bool, power_details, cxx_name = "powerDetails")]
         #[qproperty(bool, available)]
+        #[qproperty(bool, first_start, cxx_name = "firstStart")]
         #[qproperty(bool, enabled)]
         #[qproperty(bool, busy)]
         #[qproperty(QString, details)]
@@ -38,6 +43,7 @@ pub mod ffi {
         #[qproperty(QString, notice)]
         #[qproperty(QString, samples)]
         #[qproperty(QString, diagnostics)]
+        #[qproperty(QString, performance)]
         #[qproperty(i32, elapsed)]
         #[qproperty(bool, analyzing)]
         #[qproperty(QString, status_code, cxx_name = "statusCode")]
@@ -53,6 +59,8 @@ pub mod ffi {
         fn revise(self: Pin<&mut Self>, command: &QString);
         #[qinvokable]
         fn diagnose(self: Pin<&mut Self>, clear: bool);
+        #[qinvokable]
+        fn measure(self: Pin<&mut Self>);
         #[qinvokable]
         fn customize(self: Pin<&mut Self>, json: &QString);
         #[qinvokable]
@@ -93,6 +101,9 @@ use std::pin::Pin;
 
 fn interrupt_update() {
     acer_kbd_core::cancel_transition();
+}
+fn next_boundary() -> i32 {
+    acer_kbd_core::schedule::seconds_until_boundary()
 }
 
 // Called on the monitor's single background thread. No GUI access here.
@@ -136,6 +147,7 @@ pub struct Model {
     brightness: i32,
     power_details: bool,
     available: bool,
+    first_start: bool,
     enabled: bool,
     busy: bool,
     details: QString,
@@ -143,6 +155,7 @@ pub struct Model {
     notice: QString,
     samples: QString,
     diagnostics: QString,
+    performance: QString,
     elapsed: i32,
     analyzing: bool,
     pending: Option<Action>,
@@ -172,6 +185,9 @@ impl Default for Model {
             brightness: i32::from(profile.brightness.get()),
             power_details: false,
             available,
+            first_start: !available
+                && !acer_kbd_core::has_profile()
+                && std::env::var_os("OMARCHY_LOOK_SCREENSHOT").is_none(),
             enabled: settings.enabled,
             busy: false,
             details: QString::from(
@@ -181,6 +197,7 @@ impl Default for Model {
             ),
             samples: QString::from("{\"colors\":{}}"),
             diagnostics: QString::from("{}"),
+            performance: QString::default(),
             elapsed: 0,
             analyzing: false,
             pending: None,
@@ -196,6 +213,19 @@ fn encode(prefs: &Preferences) -> QString {
 }
 
 impl ffi::Controller {
+    pub fn measure(mut self: Pin<&mut Self>) {
+        if self.performance().to_string() == "running" {
+            return;
+        }
+        self.as_mut().set_performance(QString::from("running"));
+        let qt = self.qt_thread();
+        std::thread::spawn(move || {
+            let result = crate::measure_service()
+                .map(|value| value.to_string())
+                .unwrap_or_else(|_| "unavailable".into());
+            let _ = qt.queue(move |obj| obj.set_performance(QString::from(result.as_str())));
+        });
+    }
     pub fn effect_frames(&self, settings: &QString, effect: &QString, colors: &QString) -> QString {
         let preview = || {
             let s: Settings = serde_json::from_str(&settings.to_string()).ok()?;
@@ -226,7 +256,15 @@ impl ffi::Controller {
                     .is_ok_and(|s| s.success())
             };
             let status = send(Request::Status);
+            let dmi = |field: &str| {
+                std::fs::read_to_string(format!("/sys/class/dmi/id/{field}"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            };
             let report = serde_json::json!({"controller":status.as_ref().ok(),"error":status.err(),
+                "model":dmi("product_name"),"board":dmi("board_name"),"bios":dmi("bios_version"),
+                "panel":std::path::Path::new("/sys/class/backlight/intel_backlight/brightness").exists(),
                 "driver":std::path::Path::new("/proc/acpi/call").exists(),
                 "sync":active("acer-kbd-sync.path"),"monitor":active("acer-kbd-power.service"),
                 "cache":palette::count(),"cleared":cleared})
@@ -275,11 +313,27 @@ impl ffi::Controller {
         std::thread::spawn(move || {
             let result = (|| {
                 let path = std::path::Path::new(&payload);
+                if operation == "timer" {
+                    crate::off_timer(payload.parse().map_err(|_| Failure::InvalidInput)?)?;
+                    return Ok(None);
+                }
                 if let Some(name) = operation.strip_prefix("export-profile:") {
                     ProfileFile::export(path, name.to_owned())?;
                     return Ok(None);
                 }
                 let (document, prefs) = match operation.as_str() {
+                    "undo" => {
+                        let [before, after] =
+                            serde_json::from_str(&payload).map_err(|_| Failure::InvalidProfile)?;
+                        let applied =
+                            crate::revise(Some(crate::Edit::Undo { before, after }), None)?;
+                        return Ok(Some((applied, None)));
+                    }
+                    "recover" => {
+                        let applied = acer_kbd_core::recover()?;
+                        crate::monitor(applied.settings, true)?;
+                        return Ok(Some((applied, None)));
+                    }
                     "import-profile" => {
                         let applied = crate::revise(Some(ProfileFile::import(path)?), None)?;
                         return Ok(Some((applied, None)));
@@ -294,8 +348,12 @@ impl ffi::Controller {
                         Backup::export(path, Preferences::load()?)?;
                         return Ok(None);
                     }
-                    "import" => {
-                        let data = Backup::import(path)?;
+                    "import" | "previous" => {
+                        let data = if operation == "previous" {
+                            Backup::latest()?
+                        } else {
+                            Backup::import(path)?
+                        };
                         (
                             crate::Document {
                                 lighting: data.lighting,
@@ -317,6 +375,7 @@ impl ffi::Controller {
             let _ = qt.queue(move |mut obj| {
                 match result {
                     Ok(Some((applied, prefs))) => {
+                        obj.as_mut().set_available(true);
                         obj.as_mut()
                             .show_settings(applied.settings, &applied.library);
                         if let Some(prefs) = prefs {
@@ -324,8 +383,14 @@ impl ffi::Controller {
                         }
                         obj.as_mut().set_notice(QString::from("loaded"));
                     }
-                    Ok(None) => obj.as_mut().set_notice(QString::from("exported")),
-                    Err(Failure::InvalidInput) if operation == "edit" => {
+                    Ok(None) => obj
+                        .as_mut()
+                        .set_notice(QString::from(if operation == "timer" {
+                            "timer"
+                        } else {
+                            "exported"
+                        })),
+                    Err(Failure::InvalidInput) if operation == "edit" || operation == "undo" => {
                         obj.as_mut().set_notice(QString::from("edit-error"))
                     }
                     Err(Failure::InvalidInput) if operation == "import-profile" => {

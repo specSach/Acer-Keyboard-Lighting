@@ -373,7 +373,8 @@ fn play(
     let frames = program.cycle();
     let step = program.duration_ms() / frames.len();
     let start = Instant::now();
-    let mut last = program.base;
+    let initial = program.from.unwrap_or(program.base);
+    let mut last = initial;
     let mut i = 1;
     let mut failures = 0;
     let mut interval = step;
@@ -384,7 +385,7 @@ fn play(
         let next = frames[i % frames.len()];
         if i * step < 600 {
             acer_kbd_core::transition::Easing::EaseInOut.interpolate(
-                program.base,
+                initial,
                 next,
                 (i * step) as f64 / 600.0,
             )
@@ -394,10 +395,11 @@ fn play(
     };
     loop {
         let limit = i + frames.len();
-        while i < limit && sample(i) == last {
+        while i < limit && !program.significant(sample(i), last) && !i.is_multiple_of(frames.len())
+        {
             i += 1;
         }
-        if i == limit && frames.iter().all(|c| *c == last) {
+        if program.colors.len() == 1 && last == program.colors[0] {
             stop(-1);
             return Ok(last);
         }
@@ -413,12 +415,16 @@ fn play(
         if next == last || next == Color::DARK {
             continue;
         }
+        let cost_start = if program.eco() { cpu_us() } else { 0 };
         match write(next) {
             Ok(()) => {
                 last = next;
                 failures = 0;
                 let cost = start.elapsed().as_millis() as usize - now;
-                interval = if cost > step / 2 {
+                interval = if program.eco() {
+                    // Budget about 4 ms of CPU per second, including kernel ACPI work.
+                    ((cpu_us().saturating_sub(cost_start) / 4) as usize).clamp(step, 1500)
+                } else if cost > step / 2 {
                     (interval * 2).min(500)
                 } else {
                     interval.saturating_sub(step / 4).max(step)
@@ -439,6 +445,18 @@ fn play(
     }
 }
 
+fn cpu_us() -> u64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the kernel writes a single initialized timespec.
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time);
+    }
+    time.tv_sec as u64 * 1_000_000 + time.tv_nsec as u64 / 1000
+}
+
 fn effect(text: &str) -> Result<Color, Failure> {
     if text.len() > 512 {
         return Err(Failure::InvalidInput);
@@ -449,7 +467,7 @@ fn effect(text: &str) -> Result<Color, Failure> {
     }
     check_machine()?;
     if cancelled(0) {
-        return Ok(program.base);
+        return Ok(program.from.unwrap_or(program.base));
     }
     {
         let _keyboard_lock = take_lock(KBD_LOCK, true)?;

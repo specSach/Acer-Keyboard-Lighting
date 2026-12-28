@@ -18,6 +18,7 @@ class Theme : public QObject {
 
 public:
     explicit Theme(QObject *parent = nullptr);
+    Q_INVOKABLE void selectAppearance(const QString &style);
 
 signals:
     void changed();
@@ -26,6 +27,7 @@ signals:
 
 private:
     void reload();
+    QString m_style = "omarchy";
     QString m_accent = "#FFD60A";
     QString m_background = "#161719";
     QString m_foreground = "#eeeeee";

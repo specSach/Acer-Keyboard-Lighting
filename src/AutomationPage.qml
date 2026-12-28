@@ -33,6 +33,19 @@ ColumnLayout {
         onActiveFocusChanged: if (!activeFocus && !acceptableInput) text = Qt.binding(display)
     }
     Label { text: qsTr("Inactivity"); font.bold: true }
+    RowLayout {
+        Label { text: qsTr("Off timer"); Layout.fillWidth: true }
+        ComboBox {
+            model: [qsTr("Cancel"), "15 " + qsTr("min"), "30 " + qsTr("min"), "60 " + qsTr("min"), "120 " + qsTr("min")]
+            displayText: qsTr("Set timer")
+            onActivated: i => page.ui.backend.transfer("timer", String([0,15,30,60,120][i]))
+        }
+    }
+    SettingSwitch {
+        text: qsTr("Limit brightness to the laptop display")
+        value: page.rules.panel
+        onRequested: state => page.update({panel: state === "on"})
+    }
     SettingSwitch {
         text: qsTr("Dim, then turn off when idle")
         value: page.rules.idle
@@ -77,6 +90,32 @@ ColumnLayout {
     }
     ColumnLayout {
         visible: page.rules.night
+        SettingSwitch {
+            text: qsTr("Sunset to sunrise")
+            value: page.rules.solar
+            onRequested: state => page.update({solar: state === "on"})
+        }
+        Label {
+            visible: page.rules.solar
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: page.ui.muted
+            text: qsTr("Enter coordinates in tenths of a degree. Computed locally. Manual hours apply during polar day and night.")
+        }
+        Adjuster {
+            visible: page.rules.solar
+            title: qsTr("Latitude")
+            minimum: -900; maximum: 900; suffix: "×0.1°"
+            amount: page.rules.latitude
+            onEdited: v => page.update({latitude: v})
+        }
+        Adjuster {
+            visible: page.rules.solar
+            title: qsTr("Longitude")
+            minimum: -1800; maximum: 1800; suffix: "×0.1°"
+            amount: page.rules.longitude
+            onEdited: v => page.update({longitude: v})
+        }
         RowLayout {
             spacing: 10
             Label { text: qsTr("From") }
@@ -93,6 +132,12 @@ ColumnLayout {
             }
         }
         Adjuster {
+            title: qsTr("Twilight")
+            minimum: 0; maximum: 120; suffix: qsTr("min")
+            amount: page.rules.twilight
+            onEdited: v => page.update({twilight: v})
+        }
+        Adjuster {
             title: qsTr("Maximum brightness")
             amount: page.rules.limit
             onEdited: v => page.update({limit: v})
@@ -101,6 +146,56 @@ ColumnLayout {
             text: qsTr("Warmer colors at night")
             value: page.rules.warm
             onRequested: state => page.update({warm: state === "on"})
+        }
+    }
+    Label { text: qsTr("Scheduled color"); font.bold: true }
+    Label {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        color: page.ui.muted
+        text: qsTr("Use a profile’s manual color and brightness cap. The first matching rule wins.")
+    }
+    readonly property var periods: ui.cfg.library.periods
+    readonly property var days: [qsTr("Every day"), qsTr("Weekdays"), qsTr("Weekends")]
+    function time(m) { return ("0" + Math.floor(m / 60)).slice(-2) + ":" + ("0" + m % 60).slice(-2); }
+    Repeater {
+        model: page.periods
+        RowLayout {
+            required property int index
+            required property var modelData
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: parent.modelData.name + " · " + page.days[parent.modelData.days] + " · "
+                    + page.time(parent.modelData.start) + "–" + page.time(parent.modelData.end)
+            }
+            AppButton {
+                symbol: "close"; hint: qsTr("Remove")
+                onClicked: page.ui.revise("periods", {value: page.periods.filter((_, i) => i !== parent.index)})
+            }
+        }
+    }
+    RowLayout {
+        ComboBox {
+            id: profiles
+            Layout.fillWidth: true; Layout.preferredWidth: 1
+            model: Object.keys(page.ui.cfg.library.profiles)
+            displayText: count ? currentText : qsTr("Profiles")
+        }
+        ComboBox { id: daysBox; Layout.fillWidth: true; Layout.preferredWidth: 1; model: page.days }
+    }
+    RowLayout {
+        TimeField { id: fromTime; minutes: 480; onEdited: v => minutes = v }
+        TimeField { id: toTime; minutes: 1080; onEdited: v => minutes = v }
+        AppButton {
+            text: profiles.count ? qsTr("Add rule") : qsTr("Profiles")
+            enabled: page.periods.length < 8 && fromTime.minutes !== toTime.minutes
+            onClicked: {
+                if (!profiles.count) { page.ui.section = 5; return; }
+                const rule = {start: fromTime.minutes, end: toTime.minutes, days: daysBox.currentIndex, name: profiles.currentText};
+                page.ui.revise("periods", {value: page.periods.concat([rule])});
+            }
         }
     }
     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: page.ui.edge }
@@ -132,6 +227,27 @@ ColumnLayout {
         text: qsTr("Turn off before sleep and restore on wake")
         value: page.rules.sleep
         onRequested: state => page.update({sleep: state === "on"})
+    }
+    SettingSwitch {
+        text: qsTr("Turn off before shutdown")
+        value: page.rules.shutdown
+        onRequested: state => page.update({shutdown: state === "on"})
+    }
+    Repeater {
+        model: [qsTr("Login fade"), qsTr("Wake fade")]
+        RowLayout {
+            required property string modelData
+            required property int index
+            readonly property string key: index === 0 ? "login_ms" : "wake_ms"
+            Label { text: parent.modelData; Layout.fillWidth: true }
+            ComboBox {
+                enabled: page.ui.cfg.transition.enabled && page.ui.cfg.transition.fade_in && (parent.index === 0 || page.rules.sleep)
+                readonly property var durations: [0, 300, 600, 1000, 1500, 2000, 3000]
+                model: durations.map(t => t ? t + " " + qsTr("ms") : qsTr("Default"))
+                currentIndex: durations.indexOf(page.rules[parent.key])
+                onActivated: i => page.update({[parent.key]: durations[i]})
+            }
+        }
     }
     Label {
         Layout.fillWidth: true

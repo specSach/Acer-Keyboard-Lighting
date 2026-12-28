@@ -41,6 +41,15 @@ Popup {
         level = draft.hsvValue;
         sync(except);
     }
+    // Approximate black-body white on an RGB keyboard, not a sensor reading.
+    function white(kelvin) {
+        const t = kelvin / 100;
+        const clamp = x => Math.max(0, Math.min(1, x / 255));
+        const r = t <= 66 ? 255 : 329.6987 * Math.pow(t - 60, -0.1332);
+        const g = t <= 66 ? 99.4708 * Math.log(t) - 161.1196 : 288.1222 * Math.pow(t - 60, -0.0755);
+        const b = t >= 66 ? 255 : 138.5177 * Math.log(t - 10) - 305.0448;
+        return Qt.rgba(clamp(r), clamp(g), clamp(b), 1);
+    }
     function sync(except) {
         if (except !== hexField)
             hexField.text = hex.toUpperCase();
@@ -299,6 +308,21 @@ Popup {
                         Accessible.name: qsTr("Blue")
                     }
                 }
+                RowLayout {
+                    AppButton {
+                        text: qsTr("Before")
+                        onClicked: editor.setColor(editor.ui.backend.color)
+                    }
+                    Rectangle { implicitWidth: 24; implicitHeight: 24; radius: 5; color: editor.ui.backend.color }
+                    Slider {
+                        id: temperature
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("White temperature")
+                        from: 2000; to: 9000; stepSize: 100; value: 6500
+                        onMoved: editor.setColor(editor.white(value))
+                    }
+                    AppButton { text: Math.round(temperature.value) + " K"; onClicked: editor.setColor(editor.white(temperature.value)) }
+                }
                 Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
@@ -311,6 +335,12 @@ Popup {
                 }
                 Swatches {
                     id: favorites
+                    reorder: true
+                    onMoved: (from, to) => {
+                        const list = colors.slice();
+                        list.splice(to, 0, list.splice(from, 1)[0]);
+                        editor.ui.updatePrefs({favorites: list});
+                    }
                     visible: colors.length > 0
                     colors: editor.ui.prefs.favorites
                     selected: editor.hex

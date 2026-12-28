@@ -1,6 +1,8 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
+    println!("cargo:rustc-link-lib=udev");
+    println!("cargo:rerun-if-changed=pkgbuild/acer-kbd.svg");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("wayland");
     std::fs::create_dir_all(&out).unwrap();
     for (protocol, stem) in [

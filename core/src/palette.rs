@@ -52,11 +52,84 @@ impl Algorithm {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wallpaper {
     pub algorithm: Algorithm,
+    #[serde(default)]
+    pub region: Region,
+    #[serde(default)]
+    pub prefer: Option<Color>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Region {
+    #[default]
+    Full,
+    Top,
+    Center,
+    Bottom,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct Analysis {
-    pub colors: Option<[Color; 6]>,
+    areas: [Area; 4],
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct Area {
+    colors: Option<[Color; 6]>,
+    accents: [Option<Color>; 6],
+}
+
+impl Analysis {
+    fn new(pixels: &[u8]) -> Self {
+        let third = 96 * 18 * 3;
+        Self {
+            areas: [
+                pixels,
+                &pixels[..third],
+                &pixels[third..2 * third],
+                &pixels[2 * third..],
+            ]
+            .map(region),
+        }
+    }
+
+    pub fn colors(&self, options: Wallpaper) -> Option<[Color; 6]> {
+        let area = self.areas[options.region as usize];
+        let mut colors = area.colors?;
+        if let Some(target) = options.prefer {
+            let distance = |color: &Color| {
+                color
+                    .0
+                    .iter()
+                    .zip(target.0)
+                    .map(|(a, b)| (i32::from(*a) - i32::from(b)).pow(2))
+                    .sum::<i32>()
+            };
+            if let Some(near) = area.accents.into_iter().flatten().min_by_key(distance) {
+                colors[Algorithm::Vibrant as usize] = near;
+            }
+        }
+        Some(colors)
+    }
+    pub fn gradient(&self, options: Wallpaper) -> Vec<Color> {
+        let mut stops: Vec<_> = self.areas[options.region as usize]
+            .accents
+            .into_iter()
+            .flatten()
+            .collect();
+        if let Some(colors) = self.colors(options) {
+            if stops.len() < 2 {
+                return colors.to_vec();
+            }
+            if let Some(i) = stops
+                .iter()
+                .position(|c| *c == colors[Algorithm::Vibrant as usize])
+            {
+                stops.rotate_left(i);
+            }
+        }
+        stops
+    }
 }
 
 pub fn current_dir() -> Option<PathBuf> {
@@ -83,7 +156,12 @@ fn theme_color(current: &Path) -> Option<Color> {
 
 // Each bin covers 15 degrees of hue. Weight by chroma squared so a small,
 // bright subject can beat a large expanse of almost-black or grey pixels.
+#[cfg(test)]
 fn analyze(pixels: &[u8]) -> Option<[Color; 6]> {
+    region(pixels).colors
+}
+
+fn region(pixels: &[u8]) -> Area {
     let mut bins = [[[0.0_f64; 4]; 24]; 3];
     let mut all = [0.0; 4];
     for pixel in pixels.as_chunks::<3>().0 {
@@ -123,7 +201,28 @@ fn analyze(pixels: &[u8]) -> Option<[Color; 6]> {
             .unwrap()
     });
     if vivid[3] == 0.0 {
-        return None;
+        return Area {
+            colors: None,
+            accents: [None; 6],
+        };
+    }
+    // Greedy separation in hue space keeps neighboring bins of the same
+    // object from crowding out smaller accents in the wallpaper.
+    let mut ranked = bins[1];
+    let mut accents = [None; 6];
+    for stop in &mut accents {
+        let (i, &sample) = ranked
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1[3].total_cmp(&b.1[3]))
+            .unwrap();
+        if sample[3] < vivid[3] * 0.015 {
+            break;
+        }
+        *stop = Some(normalize(sample, 200., 255.));
+        for offset in 22..=26 {
+            ranked[(i + offset) % 24][3] = 0.;
+        }
     }
     let vibrant = normalize(vivid, 200.0, 255.0);
     let max = *vibrant.0.iter().max().unwrap();
@@ -132,14 +231,17 @@ fn analyze(pixels: &[u8]) -> Option<[Color; 6]> {
     // rotation with the same saturation and value (unlike RGB inversion).
     let opposite = Color(vibrant.0.map(|v| max - v + min));
     let muted = Color(vibrant.0.map(|v| (v as f64 * 0.44 + 125.0).round() as u8));
-    Some([
-        normalize(largest, 200.0, 255.0),
-        vibrant,
-        normalize(all, 165.0, 255.0),
-        muted,
-        normalize(dark, 110.0, 165.0),
-        opposite,
-    ])
+    Area {
+        accents,
+        colors: Some([
+            normalize(largest, 200.0, 255.0),
+            vibrant,
+            normalize(all, 165.0, 255.0),
+            muted,
+            normalize(dark, 110.0, 165.0),
+            opposite,
+        ]),
+    }
 }
 
 fn webp(path: &Path, preview: bool, cached: Option<Analysis>) -> Option<(Analysis, Vec<u8>)> {
@@ -188,9 +290,7 @@ fn webp(path: &Path, preview: bool, cached: Option<Analysis>) -> Option<(Analysi
     {
         return None;
     }
-    let result = cached.unwrap_or_else(|| Analysis {
-        colors: analyze(&pixels[..96 * 54 * 3]),
-    });
+    let result = cached.unwrap_or_else(|| Analysis::new(&pixels[..96 * 54 * 3]));
     let mut jpeg = Vec::new();
     if let Some(rgb) = rgb {
         jpeg.resize(1_200_000, 0);
@@ -283,9 +383,7 @@ fn decode(path: &Path, preview: bool, cached: Option<Analysis>) -> Option<(Analy
         let mut pixels = [0; 96 * 54 * 3];
         frame.rewind().ok()?;
         frame.read_exact(&mut pixels).ok()?;
-        Analysis {
-            colors: analyze(&pixels),
-        }
+        Analysis::new(&pixels)
     };
     let mut thumbnail = Vec::new();
     if let Some(file) = &mut jpeg {
@@ -394,7 +492,7 @@ fn stored() -> Entries {
             return None;
         }
         let mut bytes = vec![];
-        file.take(65536).read_to_end(&mut bytes).ok()?;
+        file.take(196608).read_to_end(&mut bytes).ok()?;
         serde_json::from_slice::<Entries>(&bytes)
             .ok()
             .filter(|v| v.len() <= 128)
@@ -544,12 +642,12 @@ fn remember(
     }
 }
 
-pub(super) fn automatic(current: &Path, mode: Mode, algorithm: Algorithm) -> Option<(Mode, Color)> {
+pub(super) fn automatic(current: &Path, mode: Mode, options: Wallpaper) -> Option<(Mode, Color)> {
     if mode == Mode::Wallpaper
-        && let Some(colors) =
-            analysis(&current.join("background"), false, false).and_then(|(image, _)| image.colors)
+        && let Some(colors) = analysis(&current.join("background"), false, false)
+            .and_then(|(image, _)| image.colors(options))
     {
-        return Some((Mode::Wallpaper, colors[algorithm as usize]));
+        return Some((Mode::Wallpaper, colors[options.algorithm as usize]));
     }
     theme_color(current).map(|color| (Mode::Theme, color))
 }
@@ -557,6 +655,29 @@ pub(super) fn automatic(current: &Path, mode: Mode, algorithm: Algorithm) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn regions_and_distinct_accents_share_one_decode() {
+        let pixels: Vec<_> = [[255, 0, 0], [0, 255, 0], [0, 0, 255]]
+            .into_iter()
+            .flat_map(|rgb| rgb.repeat(96 * 18))
+            .collect();
+        let image = Analysis::new(&pixels);
+        let options = Wallpaper {
+            prefer: Some(Color([247, 6, 6])),
+            ..Default::default()
+        };
+        let gradient = image.gradient(options);
+        assert_eq!(gradient.len(), 3);
+        assert_eq!(gradient[0], Color([255, 0, 0]));
+        let center = Wallpaper {
+            region: Region::Center,
+            ..options
+        };
+        assert_eq!(
+            image.colors(center).unwrap()[Algorithm::Vibrant as usize],
+            Color([0, 255, 0])
+        );
+    }
     fn dominant(pixels: &[u8]) -> Option<Color> {
         analyze(pixels).map(|p| p[Algorithm::Vibrant as usize])
     }
@@ -611,8 +732,11 @@ mod tests {
         assert!(status.success());
         let (exact, _) = webp(&background, false, None).unwrap();
         let (preview, jpeg) = webp(&background, true, Some(exact)).unwrap();
-        assert!(exact.colors.is_some());
-        assert_eq!(preview.colors, exact.colors);
+        assert!(exact.colors(Wallpaper::default()).is_some());
+        assert_eq!(
+            preview.colors(Wallpaper::default()),
+            exact.colors(Wallpaper::default())
+        );
         assert!(jpeg.starts_with(&[0xff, 0xd8]) && jpeg.ends_with(&[0xff, 0xd9]));
     }
 
@@ -626,12 +750,26 @@ mod tests {
         let background = dir.join("background");
         fs::write(&background, b"P6\n1 1\n255\n\x00\xff\x00").unwrap();
         assert_eq!(
-            automatic(dir, Mode::Wallpaper, Algorithm::Vibrant),
+            automatic(
+                dir,
+                Mode::Wallpaper,
+                Wallpaper {
+                    algorithm: Algorithm::Vibrant,
+                    ..Default::default()
+                }
+            ),
             Some((Mode::Wallpaper, Color([0, 255, 0])))
         );
         fs::write(background, b"broken image").unwrap();
         assert_eq!(
-            automatic(dir, Mode::Wallpaper, Algorithm::Vibrant),
+            automatic(
+                dir,
+                Mode::Wallpaper,
+                Wallpaper {
+                    algorithm: Algorithm::Vibrant,
+                    ..Default::default()
+                }
+            ),
             Some((Mode::Theme, Color([255, 0, 255])))
         );
         fs::write(dir.join("theme/keyboard.rgb"), "#000000").unwrap();

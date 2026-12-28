@@ -1,7 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect x="2" y="2" width="60" height="60" rx="12" fill="#1b1c21"/>
-  <rect x="9" y="17" width="46" height="30" rx="4" fill="none" stroke="#d8d9df" stroke-width="2"/>
-  <path d="M16 25h4m4 0h4m4 0h4m4 0h4m4 0h1" fill="none" stroke="#51cce7" stroke-width="3"/>
-  <path d="M16 32h4m4 0h4m4 0h4m4 0h4m4 0h1" fill="none" stroke="#b284fa" stroke-width="3"/>
-  <path d="M16 39h4m4 0h20m4 0h1" fill="none" stroke="#f49aab" stroke-width="3"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="case" x2="0.35" y2="1">
+      <stop stop-color="#30324b"/><stop offset="1" stop-color="#10121f"/>
+    </linearGradient>
+    <linearGradient id="light" gradientUnits="userSpaceOnUse" x1="20" y1="85" x2="106" y2="47">
+      <stop stop-color="#56f3df"/><stop offset=".35" stop-color="#75beff"/>
+      <stop offset=".68" stop-color="#bd98ff"/><stop offset="1" stop-color="#ff9fc6"/>
+    </linearGradient>
+  </defs>
+  <rect x="5" y="5" width="118" height="118" rx="30" fill="url(#case)" stroke="#40425c" stroke-width="2"/>
+  <path fill="none" stroke="url(#light)" stroke-width="6" stroke-linecap="round"
+        d="M64 34V22M44 38l-8-9M84 38l8-9"/>
+  <path fill="url(#light)" fill-rule="evenodd" d="M31 49H97Q109 49 109 61V88Q109 100 97 100H31Q19 100 19 88V61Q19 49 31 49Z
+    M30 61h10v9H30zM44.5 61h10v9h-10zM59 61h10v9H59zM73.5 61h10v9h-10zM88 61h10v9H88z
+    M30 78h10v9H30zM46 78h36v9H46zM88 78h10v9H88z"/>
 </svg>

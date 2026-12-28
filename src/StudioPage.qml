@@ -16,6 +16,13 @@ ColumnLayout {
         radius: appTheme.radius
         color: page.ui.panel
         border.color: page.ui.edge
+        DropArea {
+            anchors.fill: parent
+            enabled: !page.studio.loading
+            onDropped: drop => {
+                if (drop.hasUrls && drop.urls.length === 1) page.studio.dropFile(drop.urls[0]);
+            }
+        }
         Image {
             anchors.fill: parent
             anchors.margins: 8

@@ -10,3 +10,10 @@ Categories=Settings;
 Keywords=Acer;keyboard;light;RGB;
 Keywords[ru]=Acer;клавиатура;подсветка;RGB;
 Terminal=false
+Actions=Quick;
+
+[Desktop Action Quick]
+Name=Quick controls
+Name[ru]=Быстрая панель
+Exec=acer-kbd quick
+Icon=acer-kbd

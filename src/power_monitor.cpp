@@ -15,6 +15,7 @@
 #include <QTimeZone>
 #include <sys/timerfd.h>
 #include <unistd.h>
+#include <libudev.h>
 #include "idle.h"
 #include "output_power.h"
 #include <QtQml/qqmlregistration.h>
@@ -189,7 +190,7 @@ struct Idle {
 };
 } // namespace
 
-int run_power_monitor(int dim, int off, int lockMode, bool sleep, int start, int end, bool power) {
+int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bool panel, bool shutdown, bool power) {
     int argc = 1;
     char name[] = "acer-kbd";
     char *argv[] = {name, nullptr};
@@ -208,14 +209,15 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, int start, int
     bool blanked = false;
     QDBusUnixFileDescriptor inhibitor;
     std::unique_ptr<QDBusInterface> manager;
-    if (sleep || lock)
+    if (sleep || lock || shutdown)
         manager = std::make_unique<QDBusInterface>("org.freedesktop.login1", "/org/freedesktop/login1",
                              "org.freedesktop.login1.Manager", QDBusConnection::systemBus());
     auto inhibit = [&] {
-        if (!sleep)
+        if (!sleep && !shutdown)
             return;
+        const QString what = sleep && shutdown ? "sleep:shutdown" : sleep ? "sleep" : "shutdown";
         QDBusReply<QDBusUnixFileDescriptor> fd =
-            manager->call("Inhibit", "sleep", "Keyboard Lighting", "Switch off the keyboard", "delay");
+            manager->call("Inhibit", what, "Keyboard Lighting", "Switch off the keyboard", "delay");
         if (fd.isValid())
             inhibitor = fd.value();
     };
@@ -241,6 +243,34 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, int start, int
     QTimer settle;
     settle.setSingleShot(true);
     QObject::connect(&settle, &QTimer::timeout, &app, sync);
+    if (shutdown) {
+        QDBusConnection::systemBus().connect("org.freedesktop.login1", "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager", "PrepareForShutdown", &events, SLOT(shutdownRequested(bool)));
+        QObject::connect(&events,&PowerEvents::shuttingDown,&app,[&](bool active){
+            sleeping=active;
+            if (!active) inhibit();
+            settle.stop();
+            sync();
+        });
+    }
+    // sysfs backlight events arrive via udev, not QFileSystemWatcher.
+    std::unique_ptr<udev,decltype(&udev_unref)> devices(panel ? udev_new() : nullptr, udev_unref);
+    std::unique_ptr<udev_monitor,decltype(&udev_monitor_unref)> brightness(
+        devices ? udev_monitor_new_from_netlink(devices.get(),"udev") : nullptr, udev_monitor_unref);
+    if (panel) {
+        if (!brightness || udev_monitor_filter_add_match_subsystem_devtype(brightness.get(),"backlight",nullptr)<0
+            || udev_monitor_enable_receiving(brightness.get())<0)
+            qWarning("Backlight events unavailable");
+        else {
+            auto *fd=new QSocketNotifier(udev_monitor_get_fd(brightness.get()),QSocketNotifier::Read,&app);
+            QObject::connect(fd,&QSocketNotifier::activated,&app,[&]{
+                if (auto *device=udev_monitor_receive_device(brightness.get())) {
+                    if (!sleeping && !resume && !(recovering && running)) settle.start(160);
+                    udev_device_unref(device);
+                }
+            });
+        }
+    }
     if (power)
         QObject::connect(&events, &PowerEvents::changed, &app, [&] {
             if (!sleeping && !resume && !settle.isActive() && !(recovering && running))
@@ -339,25 +369,17 @@ int run_power_monitor(int dim, int off, int lockMode, bool sleep, int start, int
         settle.stop();
     }
     // One absolute wake-up per boundary, also invalidated by clock changes.
-    const int clockFd = start >= 0 ? timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK) : -1;
+    const int clockFd = clock ? timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK) : -1;
     auto schedule = [&] {
         if (clockFd < 0)
             return;
-        const auto now = QDateTime::currentDateTime();
-        auto next = now.addDays(3);
-        for (int minute : {start, end}) {
-            QDateTime t(now.date(), QTime(minute / 60, minute % 60), QTimeZone::LocalTime);
-            if (t <= now)
-                t = t.addDays(1);
-            if (t < next)
-                next = t;
-        }
+        const auto next = QDateTime::currentDateTime().addSecs(next_boundary());
         itimerspec timer{};
         timer.it_value.tv_sec = next.toSecsSinceEpoch();
         timerfd_settime(clockFd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &timer, nullptr);
     };
     QFileSystemWatcher timezone;
-    if (start >= 0) {
+    if (clock) {
         if (clockFd < 0)
             return 1;
         schedule();

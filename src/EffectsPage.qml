@@ -9,13 +9,39 @@ ColumnLayout {
     readonly property var cfg: ui.cfg
     readonly property var saved: cfg.effect
     readonly property var draft: ui.effectDraft || saved
-    readonly property var patterns: ["breathing", "gradient", "rainbow", "wallpaper", "aurora", "sunset", "ocean", "candle"]
+    readonly property var patterns: ["breathing", "gradient", "rainbow", "wallpaper", "aurora", "sunset", "ocean", "candle",
+                                     "cyberpunk", "sakura", "forest", "arctic", "neon", "lava", "space"]
     readonly property var labels: [qsTr("Breathing"), qsTr("Gradient"), qsTr("Rainbow"), qsTr("Wallpaper"),
-                                   qsTr("Aurora"), qsTr("Sunset"), qsTr("Ocean"), qsTr("Candle")]
+                                   qsTr("Aurora"), qsTr("Sunset"), qsTr("Ocean"), qsTr("Candle"),
+                                   qsTr("Cyberpunk"), qsTr("Sakura"), qsTr("Forest"), qsTr("Arctic"),
+                                   qsTr("Neon"), qsTr("Lava"), qsTr("Space")]
+    property int stopIndex: 0
+    readonly property int index: Math.min(stopIndex, draft.colors.length - 1)
+    readonly property color anchorColor: draft.colors[index]
+    function generate(kind) {
+        const hue = kind === 4 ? Math.random() : Math.max(0, anchorColor.hsvHue);
+        const offsets = [[0, 0.08, 0.16], [0, 0.5], [0, 1/3, 2/3], [0, 0.15, 0.32, 0.5], [0, 0.09, 0.42, 0.55]][kind];
+        replaceStops(offsets.map(h => String(Qt.hsva((hue + h) % 1, kind === 3 ? 0.33 : 0.82, 1, 1))));
+    }
+    function replaceStops(colors) {
+        stopIndex = 0;
+        edit({colors, weights: Array(10).fill(1)});
+    }
+    function moveStop(from, to) {
+        const colors = draft.colors.slice(), weights = draft.weights.slice();
+        const removed = colors.splice(from, 1)[0], weight = weights.splice(from, 1)[0];
+        if (to < 0) weights.push(1);
+        else {
+            colors.splice(to, 0, removed);
+            weights.splice(to, 0, weight);
+        }
+        stopIndex = Math.max(0, to);
+        edit({colors, weights});
+    }
     readonly property bool wallpaper: draft.pattern === "wallpaper"
-    readonly property var samples: wallpaper ? JSON.parse(ui.backend.samples).colors : ({})
+    readonly property var samples: wallpaper ? JSON.parse(ui.backend.samples).gradient || [] : []
     readonly property var preview: JSON.parse(ui.backend.effectFrames(ui.backend.details,
-        JSON.stringify(draft), JSON.stringify(ui.algorithms.map(key => samples[key]).filter(Boolean))))
+        JSON.stringify(draft), JSON.stringify(samples)))
     readonly property bool usable: preview.frames.length > 0 && !(wallpaper && ui.backend.analyzing)
     property int frame: 0
     property double start: 0
@@ -96,6 +122,14 @@ ColumnLayout {
                 onClicked: page.edit({pattern: page.patterns[index]})
             }
         }
+        AppButton {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            symbol: "spark"
+            text: qsTr("Random")
+            hint: qsTr("Random harmony")
+            onClicked: { page.edit({pattern:"gradient"}); page.generate(4); }
+        }
     }
     RowLayout {
         spacing: 7
@@ -141,13 +175,56 @@ ColumnLayout {
         visible: page.draft.pattern === "gradient"
         Layout.fillWidth: true
         Label { text: qsTr("Gradient colors"); font.bold: true }
-        Note { text: qsTr("Choose 2–10 colors in order. Click a color to remove it.") }
+        Note { text: qsTr("Drag colors to reorder. Select a color to adjust the duration of its transition.") }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            Repeater {
+                model: page.draft.colors.length - Number(page.draft.bounce)
+                Rectangle {
+                    id: segment
+                    required property int index
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: page.draft.weights[index]
+                    implicitHeight: 20
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: page.draft.colors[segment.index] || "transparent" }
+                        GradientStop { position: 1; color: page.draft.colors[(segment.index + 1) % page.draft.colors.length] }
+                    }
+                }
+            }
+        }
         Swatches {
             colors: page.draft.colors
-            onPicked: hex => {
-                if (colors.length > 2) page.edit({colors: colors.filter((c,i) => i !== colors.indexOf(hex))});
-                else page.ui.notify(qsTr("Add a third color before removing one."));
+            selected: page.draft.colors[page.index]
+            reorder: true
+            onMoved: (from, to) => page.moveStop(from, to)
+            onPicked: hex => page.stopIndex = colors.indexOf(hex)
+        }
+        RowLayout {
+            AppButton { text: "←"; enabled: page.index > 0; onClicked: page.moveStop(page.index, page.index - 1) }
+            AppButton { text: "→"; enabled: page.index + 1 < page.draft.colors.length; onClicked: page.moveStop(page.index, page.index + 1) }
+            AppButton { text: qsTr("Remove"); enabled: page.draft.colors.length > 2; onClicked: page.moveStop(page.index, -1) }
+            Label { text: String(page.anchorColor).toUpperCase(); color: page.ui.muted }
+        }
+        Adjuster {
+            title: qsTr("Segment weight")
+            suffix: "×"
+            maximum: 10
+            enabled: !page.draft.bounce || page.index + 1 < page.draft.colors.length
+            amount: page.draft.weights[page.index]
+            onEdited: v => {
+                const weights = page.draft.weights.slice();
+                weights[page.index] = v;
+                page.edit({weights});
             }
+        }
+        ComboBox {
+            Layout.fillWidth: true
+            model: [qsTr("Analogous"), qsTr("Complementary"), qsTr("Triad"), qsTr("Pastel"), qsTr("Random harmony")]
+            displayText: qsTr("Generate palette")
+            onActivated: index => page.generate(index)
         }
         RowLayout {
             TextField {
@@ -178,8 +255,48 @@ ColumnLayout {
         AppButton {
             visible: page.ui.studio.colors.length >= 2
             text: qsTr("Use studio palette")
-            onClicked: page.edit({colors: Array.from(page.ui.studio.colors)})
+            onClicked: page.replaceStops(Array.from(page.ui.studio.colors))
         }
+        RowLayout {
+            TextField {
+                id: paletteName
+                Layout.fillWidth: true
+                placeholderText: qsTr("Palette name")
+                maximumLength: 24
+                onAccepted: if (save.enabled) save.click()
+            }
+            AppButton {
+                id: save
+                text: qsTr("Save")
+                enabled: !!paletteName.text.trim() && savedPalettes.count < 24 && !(paletteName.text.trim() in page.ui.prefs.palettes)
+                onClicked: {
+                    page.ui.updatePrefs({palettes: Object.assign({}, page.ui.prefs.palettes, {[paletteName.text.trim()]:page.draft.colors})});
+                    paletteName.clear();
+                }
+            }
+        }
+        RowLayout {
+            visible: savedPalettes.count > 0
+            ComboBox {
+                id: savedPalettes
+                Layout.fillWidth: true
+                model: Object.keys(page.ui.prefs.palettes)
+                onActivated: i => page.replaceStops(page.ui.prefs.palettes[model[i]])
+            }
+            AppButton {
+                text: qsTr("Remove")
+                onClicked: {
+                    const palettes = Object.assign({}, page.ui.prefs.palettes);
+                    delete palettes[savedPalettes.currentText];
+                    page.ui.updatePrefs({palettes});
+                }
+            }
+        }
+    }
+    RowLayout {
+        visible: page.draft.pattern !== "breathing"
+        AppButton { Layout.fillWidth: true; text: qsTr("Reverse"); selected: page.draft.reverse; onClicked: page.edit({reverse: !selected}) }
+        AppButton { Layout.fillWidth: true; text: qsTr("Back and forth"); selected: page.draft.bounce; onClicked: page.edit({bounce: !selected}) }
     }
     Adjuster {
         title: qsTr("Cycle length")
@@ -221,6 +338,12 @@ ColumnLayout {
         text: qsTr("Allow effects on battery")
         value: page.draft.battery
         onRequested: state => page.edit({battery: state === "on"})
+    }
+    SettingSwitch {
+        visible: page.draft.battery
+        text: qsTr("Eco on battery, pause at low charge")
+        value: page.draft.conserve
+        onRequested: state => page.edit({conserve: state === "on"})
     }
     Note { text: qsTr("Effects pause on idle, display off, sleep and critical battery. The active brightness limit always wins.") }
     AppButton {

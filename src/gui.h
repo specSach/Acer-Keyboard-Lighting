@@ -1,4 +1,4 @@
 #pragma once
 
-int run_gui();
-int run_power_monitor(int dim, int off, int lockMode, bool sleep, int start, int end, bool power);
+int run_gui(bool quick);
+int run_power_monitor(int dim, int off, int lockMode, bool sleep, bool clock, bool panel, bool shutdown, bool power);

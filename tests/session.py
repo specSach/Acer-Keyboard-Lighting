@@ -63,6 +63,11 @@ with tempfile.TemporaryDirectory() as home:
     original = profile.read_bytes()
     subprocess.run([binary, "login"], env=env, check=True, timeout=3)
     assert profile.read_bytes() == original
+    backups = profile.parent / "backups"
+    saved = list(backups.glob("*.json"))
+    assert len(saved) == 1 and not json.loads(saved[0].read_bytes())["lighting"]["enabled"]
+    subprocess.run([binary, "login"], env=env, check=True, timeout=3)
+    assert list(backups.glob("*.json")) == saved
     for name, color in colors.items():
         s = command("algorithm", name)
         assert s["color"] == color and s["version"] == 2

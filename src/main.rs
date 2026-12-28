@@ -81,11 +81,14 @@ fn info(settings: Settings, library: &policy::Library, power_details: bool) -> V
     value["effective_brightness"] = json!(settings.effective().map_or(0, |p| p.brightness.get()));
     value["algorithm"] = json!(settings.wallpaper.algorithm);
     value["power_source"] = json!(supply.map(|s| if s.ac { "ac" } else { "battery" }));
-    value["effect_supply"] = json!(
-        settings
-            .effect
-            .allowed(supply, settings.power.critical.threshold)
-    );
+    value["effect_supply"] = json!(settings.effect.allowed(
+        supply,
+        if settings.effect.conserve {
+            settings.power.low.threshold
+        } else {
+            settings.power.critical.threshold
+        }
+    ));
     value["battery_percent"] = json!(supply.map(|s| s.percent));
     let current = palette::current_dir();
     value["theme"] = json!(policy::theme(current.as_deref()));
@@ -104,13 +107,15 @@ fn algorithms(force: bool, thumbnail: bool) -> Value {
         .as_deref()
         .and_then(|path| palette::analysis(path, force, thumbnail));
     let mut values = json!({});
-    if let Some(colors) = image.as_ref().and_then(|(i, _)| i.colors) {
+    let options = Settings::load().wallpaper;
+    if let Some(colors) = image.as_ref().and_then(|(i, _)| i.colors(options)) {
         for (algo, color) in palette::Algorithm::ALL.into_iter().zip(colors) {
             values[algo.name()] = json!(color);
         }
     }
     let mut result = json!({"file":file.and_then(|f|f.canonicalize().ok()).and_then(|f| Some(f.file_name()?.to_str()?.to_owned())),
-        "colors":values,"ms":started.elapsed().as_millis(),"cached":palette::cache_hit()});
+        "colors":values,"gradient":image.as_ref().map(|(i,_)|i.gradient(options)).unwrap_or_default(),
+        "ms":started.elapsed().as_millis(),"cached":palette::cache_hit()});
     if let Some((_, jpeg)) = image
         && !jpeg.is_empty()
     {
@@ -162,6 +167,82 @@ fn revise(edit: Option<Edit>, replacement: Option<Document>) -> Result<Applied, 
     Ok(result)
 }
 
+fn measure_service() -> Result<Value, Failure> {
+    // cgroup v2 accounts for the service and its helper, including kernel
+    // time. Two snapshots only; do not keep the monitor awake for statistics.
+    let output = std::process::Command::new("/usr/bin/systemctl")
+        .args([
+            "--user",
+            "show",
+            "acer-kbd-power.service",
+            "--value",
+            "-p",
+            "ControlGroup",
+        ])
+        .output()
+        .map_err(|_| Failure::MonitorUnavailable)?;
+    let group = std::str::from_utf8(&output.stdout)
+        .map_err(|_| Failure::IoError)?
+        .trim();
+    if !output.status.success() || !group.ends_with("/acer-kbd-power.service") {
+        return Err(Failure::MonitorUnavailable);
+    }
+    let dir = std::path::Path::new("/sys/fs/cgroup").join(group.trim_start_matches('/'));
+    let usage = || {
+        std::fs::read_to_string(dir.join("cpu.stat"))
+            .ok()?
+            .lines()
+            .find_map(|s| s.strip_prefix("usage_usec ")?.parse::<u64>().ok())
+    };
+    let before = usage().ok_or(Failure::MonitorUnavailable)?;
+    let start = std::time::Instant::now();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let delta = usage()
+        .and_then(|v| v.checked_sub(before))
+        .ok_or(Failure::MonitorUnavailable)?;
+    let elapsed = start.elapsed().as_micros() as u64;
+    let memory = std::fs::read_to_string(dir.join("memory.current"))
+        .map_err(|_| Failure::IoError)?
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| Failure::IoError)?;
+    Ok(
+        json!({"elapsed_us":elapsed, "cpu_us":delta, "cpu_percent":delta as f64*100./elapsed as f64,
+        "memory_bytes":memory}),
+    )
+}
+
+fn off_timer(minutes: u16) -> Result<(), Failure> {
+    if minutes > 1440 {
+        return Err(Failure::InvalidInput);
+    }
+    let stop = std::process::Command::new("/usr/bin/systemctl")
+        .args(["--user", "stop", "acer-kbd-off.timer"])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|_| Failure::MonitorUnavailable)?;
+    if minutes == 0 {
+        return stop
+            .success()
+            .then_some(())
+            .ok_or(Failure::MonitorUnavailable);
+    }
+    let ok = std::process::Command::new("/usr/bin/systemd-run")
+        .args([
+            "--user",
+            "--collect",
+            "--quiet",
+            "--unit=acer-kbd-off",
+            "--timer-property=AccuracySec=1s",
+            &format!("--on-active={minutes}min"),
+            "/usr/bin/acer-kbd",
+            "off",
+        ])
+        .status()
+        .is_ok_and(|s| s.success());
+    ok.then_some(()).ok_or(Failure::MonitorUnavailable)
+}
+
 fn main() -> ExitCode {
     let args = std::env::args_os()
         .skip(1)
@@ -169,16 +250,37 @@ fn main() -> ExitCode {
         .collect::<Result<Vec<_>, _>>();
     let result = args.and_then(|args| {
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        if matches!(args.as_slice(), [] | ["open"]) {
-            return Ok(ExitCode::from(controller::ffi::run_gui() as u8));
+        if matches!(args.as_slice(), [] | ["open"] | ["quick"] | ["login"])
+            && std::env::var_os("OMARCHY_LOOK_SCREENSHOT").is_none()
+            && let Err(e) = acer_kbd_core::snapshot_on_upgrade()
+        {
+            eprintln!("Upgrade backup: {e}");
+        }
+        if matches!(args.as_slice(), [] | ["open"] | ["quick"]) {
+            return Ok(ExitCode::from(
+                controller::ffi::run_gui(args == ["quick"]) as u8
+            ));
+        }
+        if args == ["--version"] {
+            println!("acer-kbd {}", env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+        if args==["performance"] {
+            println!("{}",measure_service()?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        if let ["timer",value]=args.as_slice() {
+            off_timer(value.parse().map_err(|_|Failure::InvalidInput)?)?;
+            return Ok(ExitCode::SUCCESS);
         }
         if matches!(args.as_slice(), ["-h"] | ["--help"] | ["help"]) {
             println!(
                 "acer-kbd [COMMAND] [--json]
-open | info | status | on | off | restore | set '#RRGGBB' N% | sync
+open | quick | info | status | on | off | restore | set '#RRGGBB' N% | sync | timer 0..1440 | performance
 mode [manual|theme|wallpaper] | preview manual|theme|wallpaper|algorithms
 algorithm dominant|vibrant|average|muted|dark-vibrant|complementary
 effect on|off|breathing|gradient|rainbow|wallpaper|aurora|sunset|ocean|candle
+effect cyberpunk|sakura|forest|arctic|neon|lava|space
 transition on|off|reset|preview | transition duration 300..3000
 transition easing linear|ease-in-out|ease-out
 transition in|out|shared on|off | transition in-ms|out-ms 300..3000
@@ -249,8 +351,9 @@ power low|critical on|off | power low THRESHOLD% N% | power critical THRESHOLD% 
                         1
                     },
                     a.sleep || effects,
-                    if a.night { i32::from(a.start) } else { -1 },
-                    i32::from(a.end),
+                    a.night || a.periods,
+                    a.panel,
+                    a.shutdown,
                     s.power.enabled || effects,
                 ) as u8));
             }
@@ -289,6 +392,19 @@ power low|critical on|off | power low THRESHOLD% N% | power critical THRESHOLD% 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_can_decode_both_ui_snapshots() {
+        let mut d = Document::default();
+        d.lighting.mode = Mode::Manual;
+        let before = info(d.lighting, &d.library, false);
+        d.lighting.profile.brightness = Level::parse("37").unwrap();
+        let after = info(d.lighting, &d.library, false);
+        let snapshots: [Document; 2] =
+            serde_json::from_str(&json!([before, after]).to_string()).unwrap();
+        assert_eq!(snapshots[1], d);
+        assert_ne!(snapshots[0].lighting.profile, d.lighting.profile);
+    }
 
     #[cfg(feature = "ui-tests")]
     #[test]

@@ -13,6 +13,7 @@
 #include <QLocale>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <sys/stat.h>
 
 namespace {
@@ -33,6 +34,9 @@ void watch(QFileSystemWatcher &watcher, const QStringList &paths) {
 }
 
 Theme::Theme(QObject *parent) : QObject(parent) {
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
+        if (m_style == "system") reload();
+    });
     const auto config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     const auto profileDir = config + "/acer-kbd";
     const auto runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/acer-kbd";
@@ -104,6 +108,12 @@ Theme::Theme(QObject *parent) : QObject(parent) {
     reload();
 }
 
+void Theme::selectAppearance(const QString &style) {
+    if (m_style == style) return;
+    m_style = style;
+    reload();
+}
+
 void Theme::reload() {
     const auto base = QDir::homePath() + "/.local/state/omarchy";
     const auto current = base + "/current";
@@ -125,9 +135,12 @@ void Theme::reload() {
         const auto match = pattern.match(data);
         return match.hasMatch() ? match.captured(1) : fallback;
     };
-    const auto accent = color("accent", "#FFD60A");
-    const auto background = color("background", "#161719");
-    const auto foreground = color("foreground", "#eeeeee");
+    const bool desktop = m_style == "omarchy";
+    const bool light = m_style == "light" ||
+        (m_style == "system" && QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Light);
+    const QString accent = desktop ? color("accent", "#FFD60A") : light ? "#4c45bb" : "#b6acff";
+    const QString background = desktop ? color("background", "#161719") : light ? "#f8f9fc" : "#191a23";
+    const QString foreground = desktop ? color("foreground", "#eeeeee") : light ? "#1c2030" : "#eceefa";
     if (accent != m_accent || background != m_background || foreground != m_foreground) {
         m_accent = accent;
         m_background = background;

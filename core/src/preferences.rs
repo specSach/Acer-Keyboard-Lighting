@@ -10,6 +10,8 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
+    pub palettes: std::collections::BTreeMap<String, crate::effects::Stops>,
+    pub appearance: String,
     pub language: String,
     pub animations: bool,
     pub keyboard: bool,
@@ -24,6 +26,8 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            palettes: Default::default(),
+            appearance: "omarchy".into(),
             language: "system".into(),
             animations: true,
             keyboard: true,
@@ -82,7 +86,16 @@ impl Preferences {
     }
 
     fn valid(&self) -> bool {
-        matches!(self.language.as_str(), "system" | "en" | "ru")
+        self.palettes.len() <= 24
+            && self
+                .palettes
+                .keys()
+                .all(|n| !n.trim().is_empty() && n.len() <= 96 && !n.chars().any(char::is_control))
+            && matches!(self.language.as_str(), "system" | "en" | "ru")
+            && matches!(
+                self.appearance.as_str(),
+                "omarchy" | "light" | "dark" | "system"
+            )
             && (380..=16384).contains(&self.width)
             && (390..=16384).contains(&self.height)
             && [&self.favorites, &self.recent].iter().all(|list| {
@@ -124,6 +137,71 @@ pub struct Backup {
 
 impl Backup {
     const FORMAT: &'static str = "acer-kbd/2";
+
+    fn snapshots(dir: &Path) -> Vec<PathBuf> {
+        let mut files: Vec<_> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
+            .map(|f| f.path())
+            .filter(|p| {
+                p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit()))
+                    && p.extension().is_some_and(|s| s == "json")
+            })
+            .collect();
+        files.sort_unstable();
+        files
+    }
+
+    // Called with the profile lock held. State in XDG_RUNTIME_DIR, including
+    // the current power tier, is never replayed from an archive.
+    pub(crate) fn snapshot(app: &Path, doc: &crate::policy::Document) -> Result<(), Failure> {
+        let dir = app.join("backups");
+        let interface = app.join("interface.json");
+        let data = Self {
+            format: Self::FORMAT.into(),
+            lighting: doc.lighting.persistent(),
+            library: doc.library.clone(),
+            interface: if interface.exists() {
+                Preferences::parse(&read(&interface)?)?
+            } else {
+                Preferences::default()
+            },
+        };
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|_| Failure::IoError)?;
+        let old = Self::snapshots(&dir);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Failure::IoError)?
+            .as_nanos();
+        let previous = old
+            .last()
+            .and_then(|p| p.file_stem()?.to_str()?.parse::<u128>().ok())
+            .unwrap_or_default();
+        let next = stamp.max(previous + 1);
+        write(&dir.join(format!("{next:032}.json")), &data)?;
+        for path in old.iter().rev().skip(4) {
+            fs::remove_file(path).map_err(|_| Failure::IoError)?;
+        }
+        Ok(())
+    }
+
+    pub fn latest() -> Result<Self, Failure> {
+        let app = config_dir().ok_or(Failure::IoError)?.join("acer-kbd");
+        Self::snapshots(&app.join("backups"))
+            .iter()
+            .rev()
+            .find_map(|p| Self::import(p).ok())
+            .ok_or(Failure::InvalidProfile)
+    }
 
     fn destination(path: &Path) -> Result<(), Failure> {
         if !path.is_absolute() || path.extension().is_none_or(|s| s != "json") {
@@ -226,6 +304,29 @@ impl ProfileFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotation_keeps_five_and_excludes_session_state() {
+        let root = tempfile::tempdir().unwrap();
+        let mut doc = crate::policy::Document::default();
+        doc.lighting.state.locked = true;
+        for v in 1..=7 {
+            doc.lighting.profile.brightness = crate::Level(v);
+            Backup::snapshot(root.path(), &doc).unwrap();
+        }
+        let files = Backup::snapshots(&root.path().join("backups"));
+        assert_eq!(files.len(), 5);
+        assert_eq!(
+            Backup::import(&files[0])
+                .unwrap()
+                .lighting
+                .profile
+                .brightness
+                .get(),
+            3
+        );
+        assert!(!Backup::import(&files[4]).unwrap().lighting.state.locked);
+    }
 
     #[test]
     fn backup_validates_both_sections_before_applying_anything() {

@@ -15,9 +15,11 @@ signals:
     void changed();
     void updateFinished(bool ok);
     void preparing(bool sleep);
+    void shuttingDown(bool active);
     void lockChanged(bool locked);
 
 private slots:
+    void shutdownRequested(bool active) { emit shuttingDown(active); }
     void propertiesChanged(const QString &interface, const QVariantMap &values, const QStringList &invalidated);
     void supplyChanged();
     void resumed(bool sleeping);

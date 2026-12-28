@@ -6,6 +6,7 @@ pub mod policy;
 use policy::{Document, Edit};
 pub mod power;
 pub mod preferences;
+pub mod schedule;
 pub mod transition;
 mod wait;
 use options::Change;
@@ -401,7 +402,7 @@ impl Settings {
             self.profile.color = color;
             self.source = Some(mode);
         } else if let Some((source, color)) =
-            current.and_then(|dir| palette::automatic(dir, mode, self.wallpaper.algorithm))
+            current.and_then(|dir| palette::automatic(dir, mode, self.wallpaper))
         {
             self.profile.color = color;
             self.source = Some(source);
@@ -614,6 +615,14 @@ fn resolve_output(
             if !edge.shared {
                 edge.duration_ms = edge.in_ms;
             }
+            let special = match action {
+                Action::Restore => settings.automation.login_ms,
+                Action::Session { resume: true, .. } => settings.automation.wake_ms,
+                _ => 0,
+            };
+            if special != 0 {
+                edge.duration_ms = special;
+            }
             return Ok(Some(Request::Fade {
                 from: Color::DARK,
                 to,
@@ -659,10 +668,16 @@ fn apply_document(
     // Do not let login restoration overwrite a more recent toggle from the UI.
     let _guard = lock_settings(&app_dir)?;
     let original = Document::load_from(dir)?;
+    if (replacement.is_some() || matches!(edit, Some(Edit::Import { .. })))
+        && app_dir.join("profile.json").is_file()
+    {
+        preferences::Backup::snapshot(&app_dir, &original)?;
+    }
     let previous = original.lighting;
     let mut document = replacement.unwrap_or_else(|| original.clone());
     if let Action::Replace(next) = action {
         document.lighting = next;
+        document.lighting.enabled &= previous.enabled;
         document.lighting.interrupted_rgb = previous.interrupted_rgb;
         document.lighting.state = previous.state;
     }
@@ -827,12 +842,67 @@ fn apply_document(
         h.commit()?;
     }
     Ok(Applied {
-        monitor_changed: previous.subscriptions() != settings.subscriptions(),
+        monitor_changed: previous.subscriptions() != settings.subscriptions()
+            || original.library.periods != document.library.periods,
         library: document.library,
         settings,
         reply,
         save_failed,
     })
+}
+
+pub fn snapshot_on_upgrade() -> Result<(), Failure> {
+    let dir = config_dir().ok_or(Failure::IoError)?;
+    let app = dir.join("acer-kbd");
+    let marker = app.join("backups/version");
+    let version = env!("CARGO_PKG_VERSION");
+    if !has_profile() || fs::read_to_string(&marker).as_deref().ok() == Some(version) {
+        return Ok(());
+    }
+    let _guard = lock_settings(&app)?;
+    if fs::read_to_string(&marker).as_deref().ok() != Some(version) {
+        preferences::Backup::snapshot(&app, &Document::load_from(&dir)?)?;
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(app.join("backups")).map_err(|_| Failure::IoError)?;
+        tmp.write_all(version.as_bytes())
+            .map_err(|_| Failure::IoError)?;
+        tmp.persist(marker).map_err(|_| Failure::IoError)?;
+    }
+    Ok(())
+}
+
+pub fn recover() -> Result<Applied, Failure> {
+    let dir = config_dir().ok_or(Failure::IoError)?;
+    let app = dir.join("acer-kbd");
+    let data = preferences::Backup::latest()?;
+    {
+        let _guard = lock_settings(&app)?;
+        if !matches!(Document::load_from(&dir), Err(Failure::InvalidProfile)) {
+            return Err(Failure::InvalidInput);
+        }
+        let path = app.join("profile.json");
+        let mut copy = tempfile::Builder::new()
+            .prefix("damaged-")
+            .suffix(".json")
+            .tempfile_in(&app)
+            .map_err(|_| Failure::IoError)?;
+        std::io::copy(
+            &mut File::open(path).map_err(|_| Failure::IoError)?,
+            &mut copy,
+        )
+        .map_err(|_| Failure::IoError)?;
+        copy.as_file().sync_all().map_err(|_| Failure::IoError)?;
+        copy.keep().map_err(|_| Failure::IoError)?;
+        let mut doc = Document {
+            lighting: data.lighting,
+            library: data.library,
+        };
+        doc.lighting.enabled = false;
+        doc.save_to(&app).map_err(|_| Failure::SaveFailed)?;
+    }
+    let mut result = apply(Action::Power(false))?;
+    result.monitor_changed = true;
+    Ok(result)
 }
 
 pub fn revise(edit: Option<Edit>, replacement: Option<Document>) -> Result<Applied, Failure> {

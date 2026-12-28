@@ -88,14 +88,16 @@ struct Running {
 }
 
 impl Running {
-    fn start(program: Program) -> io::Result<Self> {
+    fn start(program: Program, from: Option<Color>) -> io::Result<Self> {
+        let mut launch = program.clone();
+        launch.from = from;
         let child = Command::new("/usr/bin/pkexec")
             .args([
                 "--disable-internal-agent",
                 "/usr/lib/acer-kbd/acer-kbd-hw",
                 "effect",
             ])
-            .arg(serde_json::to_string(&program)?)
+            .arg(serde_json::to_string(&launch)?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -121,7 +123,7 @@ impl Running {
 
 fn update(mut stream: UnixStream, running: &mut Option<Running>) -> io::Result<()> {
     stream.set_read_timeout(Some(TIMEOUT))?;
-    let (next, force): (Option<Program>, bool) = read(&mut stream)?;
+    let (mut next, force): (Option<Program>, bool) = read(&mut stream)?;
     if next.as_ref().is_some_and(|p| !p.valid()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -131,16 +133,23 @@ fn update(mut stream: UnixStream, running: &mut Option<Running>) -> io::Result<(
     } else {
         None
     };
-    write(&mut stream, &frame)?;
+    // Switch effects directly from the last acknowledged frame. Keep the
+    // original static base for error recovery and plan equality.
+    let blend = if !force && next.is_some() {
+        frame
+    } else {
+        None
+    };
+    write(&mut stream, &frame.filter(|_| blend.is_none()))?;
     // Power previews can include two 3s fades plus firmware initialization.
     stream.set_read_timeout(Some(Duration::from_secs(15)))?;
     let mut commit = [0];
     if stream.read(&mut commit)? == 1
         && commit == [1]
         && change
-        && let Some(program) = next
+        && let Some(program) = next.take()
     {
-        *running = Some(Running::start(program)?);
+        *running = Some(Running::start(program, blend)?);
     }
     Ok(())
 }

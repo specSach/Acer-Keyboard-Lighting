@@ -9,12 +9,15 @@ RowLayout {
     property string selected
     property string hoverColor
     signal picked(string hex)
+    property bool reorder: false
+    signal moved(int from, int to)
     Layout.fillWidth: true
     spacing: 5
     Repeater {
         model: root.colors
         AbstractButton {
             id: dot
+            required property int index
             required property string modelData
             readonly property color tint: modelData
             Layout.preferredWidth: 32
@@ -27,6 +30,20 @@ RowLayout {
             hoverEnabled: true
             onHoveredChanged: root.hoverColor = hovered ? modelData : ""
             onClicked: root.picked(modelData)
+            DragHandler {
+                id: drag
+                enabled: root.reorder
+                target: null
+                yAxis.enabled: false
+                onActiveChanged: {
+                    if (active) return;
+                    const dest = Math.max(0, Math.min(root.colors.length - 1,
+                        dot.index + Math.round(activeTranslation.x / (dot.width + root.spacing))));
+                    if (dest !== dot.index) root.moved(dot.index, dest);
+                }
+            }
+            z: drag.active ? 2 : 0
+            transform: Translate { x: drag.active ? drag.activeTranslation.x : 0 }
             Keys.onReturnPressed: click()
             background: Rectangle {
                 radius: 16

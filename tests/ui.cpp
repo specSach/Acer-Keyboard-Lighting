@@ -54,6 +54,10 @@ int exercise(QQuickWindow *window) {
     CHECK(window->title() == "Keyboard lighting");
     CHECK(click("language-system"));
     CHECK(section(0));
+    CHECK(click("quickToggle"));
+    CHECK(window->property("quick").toBool());
+    CHECK(click("quickToggle"));
+    CHECK(!window->property("quick").toBool());
     CHECK(!click("customColor"));
     QTest::keyClick(window, Qt::Key_C);
     CHECK(!window->property("dialogOpen").toBool());
@@ -155,6 +159,7 @@ int exercise(QQuickWindow *window) {
     const auto staticProfile = backend->property("details");
     busy.clear();
     CHECK(click("pattern-aurora"));
+    CHECK(click("pattern-sakura"));
     CHECK(click("previewEffect"));
     QTest::qWait(220);
     CHECK(click("pattern-gradient"));
@@ -223,6 +228,9 @@ extern "C" int run_ui_tests() {
     CHECK(home.isValid());
     qputenv("HOME", home.path().toUtf8());
     qputenv("XDG_CONFIG_HOME", home.path().toUtf8());
+    // A real idle or display event must not invalidate our simulated profile.
+    qputenv("XDG_RUNTIME_DIR", home.path().toUtf8());
+    qputenv("XDG_CACHE_HOME", home.path().toUtf8());
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
     qputenv("QT_QPA_PLATFORMTHEME", "");
