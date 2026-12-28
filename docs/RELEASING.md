@@ -8,7 +8,8 @@
 | --- | --- |
 | `core/src/` | Профили, выбор цвета, правила питания, переходы и работа с файлами |
 | `core/src/bin/` | `acer-kbd-sync` для синхронизации и `acer-kbd-hw` для привилегированных операций ACPI |
-| `src/` | CLI, контроллер Rust, компоненты Qt Quick, интеграция с Wayland и рабочим столом |
+| `cli/` | Консольная команда `acer-kbd`, общие операции и точка входа службы `acer-kbd-watch` |
+| `src/` | Интерфейс `acer-kbd-gui`, контроллер Rust, компоненты Qt Quick, интеграция с Wayland и D-Bus |
 | `src/i18n/` | Русский и английский каталоги интерфейса |
 | `bin/`, `tests/` | Сборка, установка, проверки и измерения производительности |
 | `pkgbuild/` | Рецепт Arch Linux, службы systemd, политика polkit и файлы запуска |
@@ -16,7 +17,7 @@
 ## Подготовка
 
 1. Вносите изменения отдельными коммитами. Для исправлений увеличивайте третью часть версии, для новых функций — вторую.
-2. Обновите `Cargo.toml`, `core/Cargo.toml`, `src/main.cpp` и `pkgbuild/PKGBUILD` (`pkgver`, для новой версии `pkgrel=1`). Обновите `Cargo.lock` через `cargo check --workspace` с `QMAKE=/usr/bin/qmake6`.
+2. Обновите версию в `[workspace.package]` в `Cargo.toml`, `src/main.cpp` и `pkgbuild/PKGBUILD` (`pkgver`, для новой версии `pkgrel=1`). Обновите `Cargo.lock` через `cargo check --workspace` с `QMAKE=/usr/bin/qmake6`.
 3. Обновите оба README и добавьте запись в `CHANGELOG.md`. Проверьте примеры команд и имена пакетов.
 4. Выполните проверки из корня проекта в сеансе Omarchy:
 
@@ -29,6 +30,8 @@ git diff --check
 ```
 
 После изменений автоматизации проверьте на устройстве ручное выключение, гашение экрана и восстановление после сна. Для проверки интерфейса используйте `ACER_KBD_STRESS=full bin/test --offline`. Для RC используйте `--prerelease --latest=false`, тег вида `v1.0.0-rc.1` и версию Arch `1.0.0rc1`. До стабильного релиза замерьте `acer-kbd performance` со статическим цветом и при каждом режиме плавности, проверьте работу от батареи и обновление с предыдущей версии.
+
+На рабочем столе Omarchy сравните результаты `python3 tests/wallpapers.py /usr/bin/acer-kbd target/release/acer-kbd` и `dbus-run-session -- python3 tests/events_bench.py target/release/acer-kbd 100`. Эти проверки используют временные профили. После разделения исполняемых файлов проверяйте `open`, `quick` и `power watch` также из распакованного пакета: команда ищет компоненты рядом с собой в `target/release` или в `usr/lib/acer-kbd` относительно `usr/bin`.
 
 ## Сборка и публикация
 

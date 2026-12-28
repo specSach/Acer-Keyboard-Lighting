@@ -7,7 +7,7 @@
 Single-zone RGB backlight control for the Acer Aspire A715-59G (RTH, BIOS V1.16) on Omarchy.
 Open **Keyboard Lighting** from the launcher or run `acer-kbd open`.
 
-This branch contains [1.0.0-rc.1](https://github.com/specSach/Acer-Keyboard-Lighting/releases/tag/v1.0.0-rc.1), a **release candidate**. [0.10.0](https://github.com/specSach/Acer-Keyboard-Lighting/releases/tag/v0.10.0) is the latest regular release.
+**[Version 1.0.0](https://github.com/specSach/Acer-Keyboard-Lighting/releases/tag/v1.0.0)** · [Changelog](CHANGELOG.md)
 
 ![Manual color and brightness controls](docs/images/lighting-en.png)
 
@@ -15,10 +15,10 @@ This branch contains [1.0.0-rc.1](https://github.com/specSach/Acer-Keyboard-Ligh
 
 The hardware helper checks the laptop model, board and ACPI DSDT checksum before sending commands. A different firmware revision may be incompatible. Install matching kernel headers for `acpi_call-dkms` first, e.g. `linux-omarchy-headers` for `linux-omarchy`.
 
-Export settings in your old version for rollback, stop active effects and close the window. Download the package and `SHA256SUMS` from the same release. For v1.0.0-rc.1, run this from the download directory:
+Export settings in your old version for rollback, stop active effects and close the window. Download the package and `SHA256SUMS` from the same release. For v1.0.0, run this from the download directory:
 
 ```sh
-sha256sum -c SHA256SUMS && sudo pacman -U ./acer-kbd-1.0.0rc1-1-x86_64.pkg.tar.zst
+sha256sum -c SHA256SUMS && sudo pacman -U ./acer-kbd-1.0.0-1-x86_64.pkg.tar.zst
 ```
 
 After installation, run as your desktop user:
@@ -32,6 +32,8 @@ acer-kbd open
 ```
 
 Updates preserve your profiles. Use **Settings** to export a backup or check the controller connection. If the firmware reports power but the keyboard stays dark, try **Restore lighting**.
+
+If an effect stops unexpectedly, check diagnostics and press **Apply** on the Effects page to retry. A corrupt `interface.json` is preserved as `damaged-interface-*.json` on launch. Preferences are recovered from the latest valid backup or defaults, with **Restore lighting at login** disabled until you re-enable it.
 
 ## Controls
 
